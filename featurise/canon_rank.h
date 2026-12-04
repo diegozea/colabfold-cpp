@@ -722,14 +722,19 @@ inline void legacyStereoPerception(const Graph& g, RMolecule& m) {
 
 // rdkitView: Chem.AddHs(Chem.MolFromSmiles(smiles)), as rdkit-view.js builds it
 struct View { RMolecule m; int heavyCount = 0; };
-inline View rdkitView(const std::string& smiles) {
-  Graph g = parseSmiles(smiles, true);
+// rdkitViewOfGraph: the same for a molecule that did not come from a SMILES (`g` in parseSmiles's shape, its bonds
+// in RDKit's order); `presetTags`, when given, are RDKit's chiral tags per heavy atom (CHI_*) in place of tags read off
+// `@`/`@@`, which the legacy stereo perception then keeps or removes. inchi_restore.h builds the InChI round trip's
+// molecule this way.
+inline View rdkitViewOfGraph(const Graph& g, const std::vector<int>* presetTags = nullptr) {
   int n = (int)g.atoms.size();
   auto lists = adjacency(g);
   View v;
   v.m = rdkitMolecule(g);
   RMolecule& m = v.m;
-  for (int index = 0; index < n; ++index) {
+  if (presetTags)
+    for (size_t index = 0; index < presetTags->size(); ++index) m.atoms[index].tag = (*presetTags)[index];
+  for (int index = 0; index < n && !presetTags; ++index) {
     const Atom& atom = g.atoms[index];
     if (atom.chirality != 1 && atom.chirality != 2) continue;
     std::vector<int> written;
@@ -778,6 +783,7 @@ inline View rdkitView(const std::string& smiles) {
   v.heavyCount = n;
   return v;
 }
+inline View rdkitView(const std::string& smiles) { return rdkitViewOfGraph(parseSmiles(smiles, true)); }
 
 // ---------------------------------------------------------------- new_canon.h / new_canon.cpp
 struct BondHolder { int bondType, bondStereo, nbrSymClass, nbrIdx, stype, bondIdx; };

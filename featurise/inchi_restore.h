@@ -1,0 +1,2742 @@
+// The InChI library's structure restoration and RDKit's MolFromInchi, without either: LocalFold's shared/chem -
+// inchi-parse.js (the layers of a standard InChI), inchi-bns.js (the balanced network search), inchi-restore.js
+// (GetStructFromINCHI's restoration, InChI 1.07.3), inchi-rdkit.js (InchiToMol's cleanUp, RDKit 2026.03.6) and
+// inchi-order.js (restoreInchi, the stereo marks, the molecule RDKit builds and BioEmu2's names) - line for line, held
+// to the JavaScript byte for byte. The InChI library and RDKit are oracles of the JavaScript, never dependencies.
+//
+// Conventions, so that it reads against the JavaScript: a plain JS array of numbers is a std::vector<int>, a typed
+// array a std::vector of its element type, a JS number an int (a double where the JS does real arithmetic), an object
+// a struct, and `throw new Error(m)` is `throw std::runtime_error(m)` with the same words.
+//
+// Two steps of restoreParsed are SEAMS (RestoreHooks): fixMobileHRestored (inchi-fixmobh.js) and restoreProtons
+// (inchi-protons.js), which re-InChIfy through inchi-norm.js and are not ported yet. By default each refuses.
+// Included by inchi_order.h, after chem.h and canon_rank.h (rdkitViewOfGraph, rankMolAtoms, rdkitCleanUp,
+// rdkitBondOrder, parseSmiles).
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <regex>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "chem.h"
+#include "canon_rank.h"
+
+namespace lf::chem::inchi {
+
+// ------------------------------------------------------------------ parseInchi's structure (inchi-parse.js)
+struct MobileGroup { int hydrogens = 0, minus = 0; std::vector<int> endpoints; };
+struct ParsedStereoBond { int a = 0, b = 0; std::string parity; };
+struct ParsedStereoCentre { int atom = 0; std::string parity; };
+struct ParsedComponent {
+  std::vector<std::string> atoms;      // element symbols in written (Hill) order, H counted apart
+  int hydrogens = 0;
+  std::vector<std::pair<int, int>> bonds;
+  std::vector<int> fixedH;
+  std::vector<MobileGroup> groups;
+  int charge = 0;
+  std::string stereoB, stereoT, stereoM;   // comp.stereo = {b, t, m}
+  bool inverted = false;
+  std::vector<ParsedStereoBond> stereoBonds;
+  std::vector<ParsedStereoCentre> stereoCentres;
+};
+struct Parsed {
+  std::vector<ParsedComponent> components;
+  int protons = 0;
+  std::string stereoS;
+  std::map<char, std::string> layers;  // the first layer of each key; absent = JS undefined
+};
+
+// ------------------------------------------------------------------ restoreInchi's molecule (and inchiCleanUp's)
+struct MolAtom { int z = 0, charge = 0, hs = 0, radical = 0; };
+struct MolBond { int a = 0, b = 0, type = 0; };
+struct Mol { std::vector<MolAtom> atoms; std::vector<MolBond> bonds; };
+
+}  // namespace lf::chem::inchi
+// ---------------------------------------------------------------- inchi-parse.js: the layers of a standard InChI
+namespace lf::chem::inchi {
+namespace parse_detail {
+
+inline bool isDigit(char c) { return c >= '0' && c <= '9'; }
+
+// JavaScript's Number(text) for the strings this parser hands it: an optional sign and decimal digits, "" -> 0
+inline int jsNumber(const std::string& text) {
+  if (text.empty()) return 0;
+  size_t i = 0;
+  int sign = 1;
+  if (text[0] == '+' || text[0] == '-') {
+    sign = text[0] == '-' ? -1 : 1;
+    i = 1;
+  }
+  if (i == text.size()) throw std::runtime_error("inchi-parse: not a number: " + text);
+  long v = 0;
+  for (; i < text.size(); ++i) {
+    if (!isDigit(text[i])) throw std::runtime_error("inchi-parse: not a number: " + text);
+    v = v * 10 + (text[i] - '0');
+  }
+  return (int)(sign * v);
+}
+
+inline std::vector<std::string> split(const std::string& s, char sep) {   // String.prototype.split(sep)
+  std::vector<std::string> out;
+  size_t start = 0;
+  for (;;) {
+    size_t at = s.find(sep, start);
+    if (at == std::string::npos) {
+      out.push_back(s.substr(start));
+      return out;
+    }
+    out.push_back(s.substr(start, at - start));
+    start = at + 1;
+  }
+}
+
+struct Formula { std::vector<std::string> atoms; int hydrogens = 0; };
+
+// One component's formula: element symbols in written (Hill) order, H counted apart (/([A-Z][a-z]?)(\d*)/g).
+inline Formula parseFormula(const std::string& text) {
+  Formula f;
+  size_t i = 0;
+  while (i < text.size()) {
+    if (!(text[i] >= 'A' && text[i] <= 'Z')) {
+      i += 1;
+      continue;
+    }
+    std::string symbol(1, text[i++]);
+    if (i < text.size() && text[i] >= 'a' && text[i] <= 'z') symbol += text[i++];
+    size_t j = i;
+    while (j < text.size() && isDigit(text[j])) j += 1;
+    const std::string count = text.substr(i, j - i);
+    i = j;
+    const int n = count.empty() ? 1 : jsNumber(count);
+    if (symbol == "H") f.hydrogens += n;
+    else
+      for (int k = 0; k < n; k += 1) f.atoms.push_back(symbol);
+  }
+  return f;
+}
+
+// "2*a;b" style component lists, expanded to `count` entries (absent layer: `count` empty strings).
+inline std::vector<std::string> expandComponents(const std::optional<std::string>& text, int count) {
+  std::vector<std::string> out;
+  if (!text) return std::vector<std::string>(count, "");
+  for (const auto& part : split(*text, ';')) {
+    // /^(\d+)\*(.*)$/
+    size_t j = 0;
+    while (j < part.size() && isDigit(part[j])) j += 1;
+    if (j > 0 && j < part.size() && part[j] == '*') {
+      const int times = jsNumber(part.substr(0, j));
+      for (int k = 0; k < times; k += 1) out.push_back(part.substr(j + 1));
+    } else {
+      out.push_back(part);
+    }
+  }
+  while ((int)out.size() < count) out.push_back("");
+  return out;
+}
+
+inline std::vector<std::pair<int, int>> parseConnections(const std::string& text) {
+  std::vector<std::pair<int, int>> bonds;
+  std::vector<int> stack;   // -1 is JS null
+  int prev = -1;
+  size_t i = 0;
+  while (i < text.size()) {
+    const char c = text[i];
+    if (isDigit(c)) {
+      size_t j = i;
+      while (j < text.size() && isDigit(text[j])) j += 1;
+      const int n = jsNumber(text.substr(i, j - i)) - 1;
+      if (prev != -1) bonds.push_back({prev, n});
+      prev = n;
+      i = j;
+      continue;
+    }
+    if (c == '(') stack.push_back(prev);
+    else if (c == ',') {
+      if (stack.empty()) throw std::runtime_error("inchi-parse: ',' outside a branch");
+      prev = stack.back();
+    } else if (c == ')') {
+      if (stack.empty()) throw std::runtime_error("inchi-parse: ')' outside a branch");
+      prev = stack.back();
+      stack.pop_back();
+    }
+    i += 1;
+  }
+  return bonds;
+}
+
+inline std::vector<int> parseAtomList(const std::string& text) {
+  std::vector<int> out;
+  for (const auto& part : split(text, ',')) {
+    if (part.empty()) continue;
+    // /^(\d+)-(\d+)$/
+    const size_t dash = part.find('-');
+    if (dash != std::string::npos && dash > 0 && dash + 1 < part.size()) {
+      const int from = jsNumber(part.substr(0, dash));
+      const int to = jsNumber(part.substr(dash + 1));
+      for (int k = from; k <= to; k += 1) out.push_back(k - 1);
+    } else {
+      out.push_back(jsNumber(part) - 1);
+    }
+  }
+  return out;
+}
+
+// fixedH entries JavaScript would hold as a hole or NaN (written past a component's atoms)
+constexpr int JS_HOLE = INT32_MIN;
+constexpr int JS_NAN = INT32_MIN + 1;
+
+struct Hydrogens { std::vector<int> fixedH; std::vector<MobileGroup> groups; };
+
+// "/h" of one component: fixed H per atom and the mobile groups.
+inline Hydrogens parseHydrogens(const std::string& text, int n) {
+  Hydrogens out;
+  out.fixedH.assign(n, 0);
+  // mobile groups "(H2,3,4)", "(H-,12,17)", "(H3-2,1,2,3)": /\(H(\d*)(-(\d*))?,([0-9,]+)\)/g, removed from the text
+  std::string rest;
+  size_t i = 0;
+  while (i < text.size()) {
+    size_t j = i;
+    bool ok = text.compare(j, 2, "(H") == 0;
+    std::string h, m, list;
+    bool minus = false;
+    if (ok) {
+      j += 2;
+      size_t k = j;
+      while (k < text.size() && isDigit(text[k])) k += 1;
+      h = text.substr(j, k - j);
+      j = k;
+      if (j < text.size() && text[j] == '-') {
+        minus = true;
+        j += 1;
+        k = j;
+        while (k < text.size() && isDigit(text[k])) k += 1;
+        m = text.substr(j, k - j);
+        j = k;
+      }
+      if (j < text.size() && text[j] == ',') {
+        j += 1;
+        k = j;
+        while (k < text.size() && (isDigit(text[k]) || text[k] == ',')) k += 1;
+        list = text.substr(j, k - j);
+        j = k;
+        ok = !list.empty() && j < text.size() && text[j] == ')';
+      } else {
+        ok = false;
+      }
+    }
+    if (!ok) {
+      rest += text[i];
+      i += 1;
+      continue;
+    }
+    MobileGroup g;
+    g.hydrogens = h.empty() ? 1 : jsNumber(h);
+    g.minus = !minus ? 0 : (m.empty() ? 1 : jsNumber(m));
+    for (const auto& x : split(list, ',')) g.endpoints.push_back(jsNumber(x) - 1);
+    out.groups.push_back(g);
+    i = j + 1;
+  }
+  // "3-7H,2H2,1,4H3": a list then H<count> (/([0-9,\-]+)H(\d*)/g)
+  auto inClass = [](char c) { return isDigit(c) || c == ',' || c == '-'; };
+  i = 0;
+  while (i < rest.size()) {
+    if (!inClass(rest[i])) {
+      i += 1;
+      continue;
+    }
+    size_t j = i;
+    while (j < rest.size() && inClass(rest[j])) j += 1;
+    if (j >= rest.size() || rest[j] != 'H') {
+      i = j;   // no start inside this run can be followed by H either
+      continue;
+    }
+    const std::string atoms = rest.substr(i, j - i);
+    size_t k = j + 1;
+    while (k < rest.size() && isDigit(rest[k])) k += 1;
+    const std::string digits = rest.substr(j + 1, k - j - 1);
+    const int count = digits.empty() ? 1 : jsNumber(digits);
+    for (int a : parseAtomList(atoms)) {
+      // JS: a negative index is a property no one reads; past the end the array grows with holes, and
+      // `undefined + count` is NaN (the formula "H2" has no atoms and an "1H" layer)
+      if (a < 0) continue;
+      if (a >= (int)out.fixedH.size()) out.fixedH.resize(a + 1, JS_HOLE);
+      out.fixedH[a] = out.fixedH[a] == JS_HOLE || out.fixedH[a] == JS_NAN ? JS_NAN : out.fixedH[a] + count;
+    }
+    i = k;
+  }
+  return out;
+}
+
+inline const char* PARITY_CHARS = "-+?u";
+
+}  // namespace parse_detail
+
+// A standard InChI as components in canonical order (inchi-parse.js parseInchi).
+inline Parsed parseInchi(const std::string& inchi) {
+  using namespace parse_detail;
+  std::string body = inchi;
+  if (body.rfind("InChI=1S/", 0) == 0) body = body.substr(9);
+  else if (body.rfind("InChI=1/", 0) == 0) body = body.substr(8);
+  // a bare proton is "InChI=1S/p+1": no formula, only the /p layer
+  std::vector<std::string> layers = split(body, '/');
+  if (layers[0].rfind("p", 0) == 0) layers.insert(layers.begin(), "");
+  const std::string formula = layers[0];
+  Parsed parsed;
+  std::vector<ParsedComponent>& comps = parsed.components;
+  if (!formula.empty()) {
+    for (const auto& part : split(formula, '.')) {
+      // /^(\d+)([A-Z].*)$/
+      size_t j = 0;
+      while (j < part.size() && isDigit(part[j])) j += 1;
+      const bool multiplied = j > 0 && j < part.size() && part[j] >= 'A' && part[j] <= 'Z';
+      const int times = multiplied ? jsNumber(part.substr(0, j)) : 1;
+      const Formula f = parseFormula(multiplied ? part.substr(j) : part);
+      for (int k = 0; k < times; k += 1) {
+        ParsedComponent c;
+        c.atoms = f.atoms;
+        c.hydrogens = f.hydrogens;
+        comps.push_back(c);
+      }
+    }
+  }
+  for (size_t li = 1; li < layers.size(); ++li) {
+    const std::string& l = layers[li];
+    if (l.empty()) continue;
+    const char key = l[0];
+    if (!parsed.layers.count(key)) parsed.layers[key] = l.substr(1);
+  }
+  auto layer = [&](char key) -> std::optional<std::string> {
+    auto it = parsed.layers.find(key);
+    if (it == parsed.layers.end()) return std::nullopt;
+    return it->second;
+  };
+  const int n = (int)comps.size();
+  const auto c = expandComponents(layer('c'), n);
+  const auto h = expandComponents(layer('h'), n);
+  const auto q = expandComponents(layer('q'), n);
+  const auto b = expandComponents(layer('b'), n);
+  const auto t = expandComponents(layer('t'), n);
+  // /m is ONE character per component, '.' where it has no /t ("0..", "11..." for two copies of a 2* component)
+  std::vector<std::string> mm;
+  if (const auto m = layer('m'))
+    for (char ch : *m) mm.push_back(std::string(1, ch));
+  for (int i = 0; i < n; ++i) {
+    ParsedComponent& comp = comps[i];
+    comp.bonds = parseConnections(i < (int)c.size() ? c[i] : "");
+    const Hydrogens hy = parseHydrogens(i < (int)h.size() ? h[i] : "", (int)comp.atoms.size());
+    comp.fixedH = hy.fixedH;
+    comp.groups = hy.groups;
+    comp.charge = i < (int)q.size() && !q[i].empty() ? jsNumber(q[i]) : 0;
+    comp.stereoB = i < (int)b.size() ? b[i] : "";
+    comp.stereoT = i < (int)t.size() ? t[i] : "";
+    comp.stereoM = i < (int)mm.size() ? mm[i] : "";
+    comp.inverted = i < (int)mm.size() && mm[i] == "1";
+    for (const auto& x : split(comp.stereoB, ',')) {
+      if (x.empty()) continue;
+      // /^(\d+)-(\d+)([-+?u])$/
+      const size_t dash = x.find('-');
+      if (dash == std::string::npos || x.size() < dash + 3 || !std::strchr(PARITY_CHARS, x.back()))
+        throw std::runtime_error("inchi-parse: a malformed /b entry " + x);
+      ParsedStereoBond s;
+      s.a = jsNumber(x.substr(0, dash)) - 1;
+      s.b = jsNumber(x.substr(dash + 1, x.size() - dash - 2)) - 1;
+      s.parity = x.substr(x.size() - 1);
+      comp.stereoBonds.push_back(s);
+    }
+    for (const auto& x : split(comp.stereoT, ',')) {
+      if (x.empty()) continue;
+      // /^(\d+)([-+?u])$/
+      if (x.size() < 2 || !std::strchr(PARITY_CHARS, x.back()))
+        throw std::runtime_error("inchi-parse: a malformed /t entry " + x);
+      ParsedStereoCentre s;
+      s.atom = jsNumber(x.substr(0, x.size() - 1)) - 1;
+      s.parity = x.substr(x.size() - 1);
+      comp.stereoCentres.push_back(s);
+    }
+  }
+  parsed.protons = layer('p') && !layer('p')->empty() ? jsNumber(*layer('p')) : 0;
+  parsed.stereoS = layer('s') ? *layer('s') : "";
+  return parsed;
+}
+
+}  // namespace lf::chem::inchi
+namespace lf::chem::inchi {
+
+/* ===================================================================== */
+/*                 inchi-bns.js: the balanced network search              */
+/* ===================================================================== */
+
+constexpr int NO_VERTEX = -2;
+constexpr int BNS_ERROR = -9999;
+constexpr int MAX_ALTP = 16;
+
+namespace restore_detail {
+constexpr int BLOSSOM_BASE = -1;
+constexpr int TREE_NOT_IN_M = 0;
+constexpr int TREE_IN_2 = 1;
+constexpr int TREE_IN_2BLOSS = 2;
+constexpr int TREE_IN_1 = 3;
+constexpr int PATH_MARK = 0x4000;
+constexpr int FLOW_MASK = 0x3fff;
+inline int prim(int v) { return v ^ 1; }
+}  // namespace restore_detail
+
+// the cap and flow a vertex (of its edge to s or t) and an edge both carry: edgePointer returns either
+struct CapFlow { int cap = 0, flow = 0; };
+struct BnsVertex : CapFlow {
+  int cap0 = 0, flow0 = 0, type = 0;
+  std::vector<int> edges;
+};
+struct BnsEdge : CapFlow {
+  int n1 = 0, n12 = 0, cap0 = 0, flow0 = 0, forbidden = 0;
+};
+
+// A balanced network: vertices[i] = {cap, flow, type, edges: [edge index]} (cap and flow of the edge to s or t),
+// edges[k] = {n1, n12, cap, flow, forbidden} with n12 = neighbour1 ^ neighbour2. The JS object also carries the
+// search's bookkeeping, here as members.
+struct Network {
+  std::vector<BnsVertex> vertices;
+  std::vector<BnsEdge> edges;
+  int notSimple = 0;
+  bool hasAltPath = false;          // JS: net.altPath is an array (a caller asks for the path), else undefined
+  std::vector<int> altPath;
+  int altStart = 0, altEnd = 0, altDelta = 0;   // JS: undefined until the search sets them
+  int edgePlus = -1, edgeMinus = -1;            // buildRestoreNetwork's; JS: undefined unless it sets them
+
+  int addVertex(int cap, int flow, int type = 0) {
+    BnsVertex v;
+    v.cap = cap; v.flow = flow; v.cap0 = cap; v.flow0 = flow; v.type = type;
+    vertices.push_back(v);
+    return (int)vertices.size() - 1;
+  }
+  int addEdge(int a, int b, int cap, int flow) {
+    const int e = (int)edges.size();
+    BnsEdge ed;
+    ed.n1 = std::min(a, b); ed.n12 = a ^ b; ed.cap = cap; ed.flow = flow; ed.cap0 = cap; ed.flow0 = flow;
+    ed.forbidden = 0;
+    edges.push_back(ed);
+    vertices[a].edges.push_back(e);
+    vertices[b].edges.push_back(e);
+    return e;
+  }
+  int other(int e, int v) const { return edges[e].n12 ^ v; }
+};
+
+namespace restore_detail {
+
+using SE = std::pair<int, int>;   // a switch edge [vertex, edge index]
+
+inline int degreeOf(Network& net, int v) {
+  const int i = (v >> 1) - 1;
+  if (i >= 0) return net.vertices[i].cap > 0 ? (int)net.vertices[i].edges.size() + 1 : 0;
+  return (int)net.vertices.size();
+}
+
+inline SE neighbourOf(Network& net, int v, int neigh) {
+  const int i = v - 2;
+  if (i >= 0) {
+    if (neigh) {
+      const int ie = net.vertices[i >> 1].edges[neigh - 1];
+      const BnsEdge& e = net.edges[ie];
+      if (!(e.cap & FLOW_MASK) || e.forbidden) return {NO_VERTEX, ie};
+      return {(i ^ (2 * e.n12 + 1)) + 2, ie};
+    }
+    const int n = v & 1;
+    return {n, -(n + 1)};
+  }
+  if (!(net.vertices[neigh].cap & FLOW_MASK)) return {NO_VERTEX, 0};
+  const int n = 2 * neigh + 2 + (v & 1);
+  return {n, -(n + 1)};
+}
+
+inline int secondVertex(Network& net, const SE& se) {
+  const int u = se.first, ie = se.second;
+  if (ie >= 0) return ((u - 2) ^ (2 * net.edges[ie].n12 + 1)) + 2;
+  if (u <= 1) return -(1 + ie);
+  return u % 2;
+}
+
+// [edge object, backward, s_or_t] for the directed edge u -> v.
+struct EdgeRef { CapFlow* e; int back; int sOrT; };
+inline EdgeRef edgePointer(Network& net, int u, int v, int iuv) {
+  const int i = (u >> 1) - 1;
+  const int j = (v >> 1) - 1;
+  if (i >= 0) {
+    if (j >= 0) {
+      if ((u + v) % 2) return {&net.edges[iuv], u & 1, 0};
+    } else if (v >= 0 && !((u + v) % 2)) {
+      return {&net.vertices[i], !(v & 1) ? 1 : 0, v + 3};
+    }
+  } else if (j >= 0 && u >= 0 && !((u + v) % 2)) {
+    return {&net.vertices[j], u & 1, u + 1};
+  }
+  throw std::runtime_error("inchi-bns: wrong edge");
+}
+
+inline int rescap(Network& net, int u, int v, int iuv) {
+  EdgeRef r = edgePointer(net, u, v, iuv);
+  const int f = r.e->flow & FLOW_MASK;
+  return r.back ? f : r.e->cap - f;
+}
+
+inline int rescapMark(Network& net, int u, int v, int iuv) {
+  EdgeRef r = edgePointer(net, u, v, iuv);
+  int f = r.e->flow & FLOW_MASK;
+  if (!r.back) f = r.e->cap - f;
+  if (r.e->flow & PATH_MARK) {
+    net.notSimple += 1;
+    f = f / 2;   // Math.trunc
+  } else {
+    r.e->flow |= PATH_MARK;
+  }
+  return f;
+}
+
+inline int augmentEdge(Network& net, int u, int v, int iuv, int deltaIn, int reverse, bool change) {
+  EdgeRef r = edgePointer(net, u, v, iuv);
+  CapFlow* e = r.e;
+  const int sOrT = r.sOrT;
+  int delta = r.back ? -deltaIn : deltaIn;
+  int f = (e->flow & FLOW_MASK) + delta;
+  if (!delta) {
+    e->flow &= ~PATH_MARK;
+    return f;
+  }
+  if (f < 0 || f > e->cap) throw std::runtime_error("inchi-bns: flow out of range");
+  if (!change) f -= delta;
+  e->flow = (e->flow & ~(PATH_MARK | FLOW_MASK)) + f;
+  // the ALTP record (RunBnsTestOnce reads the path): the edges between vertices in path order, only while a
+  // caller asks for them
+  if (!sOrT && net.hasAltPath) net.altPath.push_back(iuv);
+  if (sOrT) {
+    auto atom = [](int x) { return (x >> 1) - 1; };
+    if (reverse) {
+      if (sOrT == 1) net.altEnd = atom(v);
+      else if (sOrT == 4) { net.altStart = atom(u); net.altDelta = delta; }
+    } else if (sOrT == 1) { net.altStart = atom(v); net.altDelta = delta; }
+    else if (sOrT == 4) net.altEnd = atom(u);
+  }
+  return f;
+}
+
+inline int findBase(int u, std::vector<int>& base) {
+  if (base[u] == NO_VERTEX) return NO_VERTEX;
+  if (base[u] == BLOSSOM_BASE) return u;
+  const int b = findBase(base[u], base);
+  base[u] = b;
+  return b;
+}
+
+inline std::vector<int> pathToS(int x, std::vector<SE>& sw, std::vector<int>& base) {
+  std::vector<int> path{x};
+  while (x != 0) {
+    x = findBase(sw[x].first, base);
+    path.push_back(x);
+    if (path.size() > 100000) throw std::runtime_error("inchi-bns: path");
+  }
+  return path;
+}
+
+struct SearchState {
+  std::vector<SE> sw;
+  std::vector<int> base, tree, scanQ;
+};
+
+inline int makeBlossom(Network& net, SearchState& st, int u, int v, int iuv, int bu, int bv) {
+  auto& sw = st.sw;
+  auto& base = st.base;
+  auto& tree = st.tree;
+  auto& scanQ = st.scanQ;
+  const std::vector<int> pu = pathToS(bu, sw, base);
+  const std::vector<int> pv = pathToS(bv, sw, base);
+  int i = (int)pu.size() - 1;
+  int j = (int)pv.size() - 1;
+  while (i >= 0 && j >= 0 && pu[i] == pv[j]) { i -= 1; j -= 1; }
+  i += 1;
+  int w = pu[i];
+  int z = sw[w].first;
+  int izw = sw[w].second;
+  while (w != 0 && rescap(net, z, w, izw) >= 2) {
+    i += 1;
+    w = pu[i];
+    z = sw[w].first;
+    izw = sw[w].second;
+  }
+  auto mark = [&](int x, int m) { if (tree[x] < m) tree[x] = m; };
+  for (int k = i - 1; k >= 0; k -= 1) {
+    const int zz = pu[k];
+    base[zz] = w;
+    base[prim(zz)] = w;
+    if (!(tree[prim(zz)] >= TREE_IN_2BLOSS)) {
+      sw[prim(zz)] = {prim(v), iuv};
+      scanQ.push_back(prim(zz));
+      mark(prim(zz), TREE_IN_2BLOSS);
+    }
+  }
+  for (int k = j; k >= 0; k -= 1) {
+    const int zz = pv[k];
+    base[zz] = w;
+    base[prim(zz)] = w;
+    if (!(tree[prim(zz)] >= TREE_IN_2BLOSS)) {
+      sw[prim(zz)] = {u, iuv};
+      scanQ.push_back(prim(zz));
+      mark(prim(zz), TREE_IN_2BLOSS);
+    }
+  }
+  if (!(tree[prim(w)] >= TREE_IN_2BLOSS)) {
+    sw[prim(w)] = {u, iuv};
+    scanQ.push_back(prim(w));
+    mark(prim(w), TREE_IN_2BLOSS);
+  }
+  return w;
+}
+
+inline int findPathCap(Network& net, std::vector<SE>& sw, int x, int y, int deltaIn) {
+  int delta = deltaIn;
+  const int w = sw[y].first;
+  const int z = secondVertex(net, sw[y]);
+  const int cap = rescapMark(net, w, z, sw[y].second);
+  if (cap < delta) delta = cap;
+  if (w != x) delta = std::min(findPathCap(net, sw, x, w, delta), delta);
+  if (z != y) delta = std::min(findPathCap(net, sw, prim(y), prim(z), delta), delta);
+  return delta;
+}
+
+inline void pullFlow(Network& net, std::vector<SE>& sw, int x, int y, int delta, int reverse, bool change) {
+  const int w = sw[y].first;
+  const int z = secondVertex(net, sw[y]);
+  const int iwz = sw[y].second;
+  if (reverse) {
+    if (z != y) pullFlow(net, sw, prim(y), prim(z), delta, 1 - reverse, change);
+    augmentEdge(net, w, z, iwz, delta, reverse, change);
+    if (w != x) pullFlow(net, sw, x, w, delta, reverse, change);
+  } else {
+    if (w != x) pullFlow(net, sw, x, w, delta, reverse, change);
+    augmentEdge(net, w, z, iwz, delta, reverse, change);
+    if (z != y) pullFlow(net, sw, prim(y), prim(z), delta, 1 - reverse, change);
+  }
+}
+
+}  // namespace restore_detail
+
+// BalancedNetworkSearch: one augmenting path, breadth first from s. Returns the augmentation (0 when none exists).
+// `change` false finds the path and leaves the flows as they were.
+inline int balancedNetworkSearch(Network& net, bool change = true) {
+  using namespace restore_detail;
+  const int n2 = 2 * (int)net.vertices.size() + 2;
+  SearchState st;
+  st.sw.assign(n2, SE{NO_VERTEX, 0});
+  st.base.assign(n2, NO_VERTEX);
+  st.tree.assign(n2, TREE_NOT_IN_M);
+  st.scanQ = {0};
+  auto& sw = st.sw;
+  auto& base = st.base;
+  auto& tree = st.tree;
+  auto& scanQ = st.scanQ;
+  base[1] = 0;
+  base[0] = BLOSSOM_BASE;
+  tree[0] = TREE_IN_1;
+  net.notSimple = 0;
+  auto mark = [&](int x, int m) { if (tree[x] < m) tree[x] = m; };
+  for (size_t k = 0; k < scanQ.size(); k += 1) {
+    const int u = scanQ[k];
+    int bu = findBase(u, base);
+    const int degree = degreeOf(net, u);
+    for (int i = 0; i < degree; i += 1) {
+      const SE vi = neighbourOf(net, u, i);
+      const int v = vi.first, iuv = vi.second;
+      if (v == NO_VERTEX) continue;
+      const bool isTreeEdge = sw[u].first == v && secondVertex(net, sw[u]) == u;
+      if (isTreeEdge) continue;
+      const int rc = rescap(net, u, v, iuv);
+      if (rc <= 0) continue;
+      const int bv = findBase(v, base);
+      if (bv == NO_VERTEX) {
+        scanQ.push_back(v);
+        mark(v, TREE_IN_1);
+        mark(prim(v), TREE_IN_2);
+        sw[v] = {u, iuv};
+        base[prim(v)] = v;
+        base[v] = BLOSSOM_BASE;
+      } else if (tree[prim(v)] >= TREE_IN_2BLOSS &&
+                 !(sw[prim(u)].first == prim(v) && secondVertex(net, sw[prim(u)]) == prim(u)) && bu != bv) {
+        const int w = makeBlossom(net, st, u, v, iuv, bu, bv);
+        bu = w;
+        if (prim(w) == 1) {
+          const int delta = findPathCap(net, sw, 0, 1, 10000);
+          pullFlow(net, sw, 0, 1, delta, 0, change);
+          return delta;
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+// RunBalancedNetworkSearch: up to MAX_ALTP augmentations; their sum.
+inline int runBalancedNetworkSearch(Network& net, bool change = true) {
+  int sum = 0;
+  for (int pass = 0; pass < MAX_ALTP; pass += 1) {
+    const int delta = balancedNetworkSearch(net, change);
+    if (delta > 0) sum += std::abs(delta);
+    else break;
+  }
+  return sum;
+}
+
+}  // namespace lf::chem::inchi
+namespace lf::chem::inchi {
+
+/* ===================================================================== */
+/*          inchi-restore.js: the library's structure restoration         */
+/* ===================================================================== */
+
+namespace restore_detail {
+
+// util.c ElData: symbol, metal type (1 METAL, 3 METAL2), skip-adding-H, and valences at charge -2..+2, by atomic
+// number - 1.
+struct ElRow { const char* symbol; int metal; int skipAddH; std::vector<std::vector<int>> valence; };
+inline const std::vector<ElRow>& elData() {
+  static const std::vector<ElRow> d = {
+  {"H", 0, 0, {{0}, {0}, {1}, {0}, {0}}},
+  {"He", 0, 0, {{0}, {0}, {0}, {0}, {0}}},
+  {"Li", 1, 0, {{0}, {0}, {1}, {0}, {0}}},
+  {"Be", 1, 0, {{0}, {0}, {2}, {1}, {0}}},
+  {"B", 0, 0, {{3}, {4}, {3}, {2}, {1}}},
+  {"C", 0, 0, {{2}, {3}, {4}, {3}, {2}}},
+  {"N", 0, 0, {{1}, {2}, {3, 5}, {4}, {3}}},
+  {"O", 0, 0, {{0}, {1}, {2}, {3, 5}, {4}}},
+  {"F", 0, 0, {{0}, {0}, {1}, {2}, {3, 5}}},
+  {"Ne", 0, 0, {{0}, {0}, {0}, {0}, {0}}},
+  {"Na", 1, 0, {{0}, {0}, {1}, {0}, {0}}},
+  {"Mg", 1, 0, {{0}, {0}, {2}, {1}, {0}}},
+  {"Al", 1, 0, {{3, 5}, {4}, {3}, {2}, {1}}},
+  {"Si", 0, 0, {{2}, {3, 5}, {4}, {3}, {2}}},
+  {"P", 0, 0, {{1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {4}, {3}}},
+  {"S", 0, 0, {{0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {4}}},
+  {"Cl", 0, 0, {{0}, {0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}}},
+  {"Ar", 0, 0, {{0}, {0}, {0}, {0}, {0}}},
+  {"K", 1, 0, {{0}, {0}, {1}, {0}, {0}}},
+  {"Ca", 1, 0, {{0}, {0}, {2}, {1}, {0}}},
+  {"Sc", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Ti", 1, 1, {{0}, {0}, {3, 4}, {0}, {0}}},
+  {"V", 1, 1, {{0}, {0}, {2, 3, 4, 5}, {0}, {0}}},
+  {"Cr", 1, 1, {{0}, {0}, {2, 3, 6}, {0}, {0}}},
+  {"Mn", 3, 1, {{0}, {0}, {2, 3, 4, 6}, {0}, {0}}},
+  {"Fe", 3, 1, {{0}, {0}, {2, 3, 4, 6}, {0}, {0}}},
+  {"Co", 3, 1, {{0}, {0}, {2, 3}, {0}, {0}}},
+  {"Ni", 3, 1, {{0}, {0}, {2, 3}, {0}, {0}}},
+  {"Cu", 1, 1, {{0}, {0}, {1, 2}, {0}, {0}}},
+  {"Zn", 1, 1, {{0}, {0}, {2}, {0}, {0}}},
+  {"Ga", 1, 0, {{3, 5}, {4}, {3}, {0}, {1}}},
+  {"Ge", 0, 0, {{2, 4, 6}, {3, 5}, {4}, {3}, {0}}},
+  {"As", 0, 0, {{1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {4}, {3}}},
+  {"Se", 0, 0, {{0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {4}}},
+  {"Br", 0, 0, {{0}, {0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}}},
+  {"Kr", 0, 0, {{0}, {0}, {0}, {0}, {0}}},
+  {"Rb", 1, 0, {{0}, {0}, {1}, {0}, {0}}},
+  {"Sr", 1, 0, {{0}, {0}, {2}, {1}, {0}}},
+  {"Y", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Zr", 1, 1, {{0}, {0}, {4}, {0}, {0}}},
+  {"Nb", 1, 1, {{0}, {0}, {3, 5}, {0}, {0}}},
+  {"Mo", 1, 1, {{0}, {0}, {3, 4, 5, 6}, {0}, {0}}},
+  {"Tc", 1, 1, {{0}, {0}, {7}, {0}, {0}}},
+  {"Ru", 1, 1, {{0}, {0}, {2, 3, 4, 6}, {0}, {0}}},
+  {"Rh", 1, 1, {{0}, {0}, {2, 3, 4}, {0}, {0}}},
+  {"Pd", 1, 1, {{0}, {0}, {2, 4}, {0}, {0}}},
+  {"Ag", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Cd", 1, 1, {{0}, {0}, {2}, {0}, {0}}},
+  {"In", 1, 0, {{3, 5}, {2, 4}, {3}, {0}, {1}}},
+  {"Sn", 3, 0, {{2, 4, 6}, {3, 5}, {2, 4}, {3}, {0}}},
+  {"Sb", 1, 0, {{1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {2, 4}, {3}}},
+  {"Te", 0, 0, {{0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {2, 4}}},
+  {"I", 0, 0, {{0}, {0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}}},
+  {"Xe", 0, 0, {{0}, {0}, {0}, {0}, {0}}},
+  {"Cs", 1, 0, {{0}, {0}, {1}, {0}, {0}}},
+  {"Ba", 1, 0, {{0}, {0}, {2}, {1}, {0}}},
+  {"La", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Ce", 3, 1, {{0}, {0}, {3, 4}, {0}, {0}}},
+  {"Pr", 3, 1, {{0}, {0}, {3, 4}, {0}, {0}}},
+  {"Nd", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Pm", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Sm", 3, 1, {{0}, {0}, {2, 3}, {0}, {0}}},
+  {"Eu", 3, 1, {{0}, {0}, {2, 3}, {0}, {0}}},
+  {"Gd", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Tb", 3, 1, {{0}, {0}, {3, 4}, {0}, {0}}},
+  {"Dy", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Ho", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Er", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Tm", 3, 1, {{0}, {0}, {2, 3}, {0}, {0}}},
+  {"Yb", 3, 1, {{0}, {0}, {2, 3}, {0}, {0}}},
+  {"Lu", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Hf", 1, 1, {{0}, {0}, {4}, {0}, {0}}},
+  {"Ta", 1, 1, {{0}, {0}, {5}, {0}, {0}}},
+  {"W", 3, 1, {{0}, {0}, {3, 4, 5, 6}, {0}, {0}}},
+  {"Re", 3, 1, {{0}, {0}, {2, 4, 6, 7}, {0}, {0}}},
+  {"Os", 3, 1, {{0}, {0}, {2, 3, 4, 6}, {0}, {0}}},
+  {"Ir", 3, 1, {{0}, {0}, {2, 3, 4, 6}, {0}, {0}}},
+  {"Pt", 3, 1, {{0}, {0}, {2, 4}, {0}, {0}}},
+  {"Au", 1, 1, {{0}, {0}, {1, 3}, {0}, {0}}},
+  {"Hg", 3, 1, {{0}, {0}, {1, 2}, {0}, {0}}},
+  {"Tl", 3, 0, {{3, 5}, {2, 4}, {1, 3}, {0}, {0}}},
+  {"Pb", 3, 0, {{2, 4, 6}, {3, 5}, {2, 4}, {3}, {0}}},
+  {"Bi", 1, 0, {{1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {2, 4}, {3}}},
+  {"Po", 3, 0, {{0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}, {2, 4}}},
+  {"At", 0, 0, {{0}, {0}, {1, 3, 5, 7}, {2, 4, 6}, {3, 5}}},
+  {"Rn", 0, 0, {{0}, {0}, {0}, {0}, {0}}},
+  {"Fr", 1, 0, {{0}, {0}, {1}, {0}, {0}}},
+  {"Ra", 1, 0, {{0}, {0}, {2}, {1}, {0}}},
+  {"Ac", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Th", 3, 1, {{0}, {0}, {3, 4}, {0}, {0}}},
+  {"Pa", 3, 1, {{0}, {0}, {3, 4, 5}, {0}, {0}}},
+  {"U", 3, 1, {{0}, {0}, {3, 4, 5, 6}, {0}, {0}}},
+  {"Np", 3, 1, {{0}, {0}, {3, 4, 5, 6}, {0}, {0}}},
+  {"Pu", 3, 1, {{0}, {0}, {3, 4, 5, 6}, {0}, {0}}},
+  {"Am", 3, 1, {{0}, {0}, {3, 4, 5, 6}, {0}, {0}}},
+  {"Cm", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Bk", 1, 1, {{0}, {0}, {3, 4}, {0}, {0}}},
+  {"Cf", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Es", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Fm", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Md", 1, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"No", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Lr", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Rf", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Db", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Sg", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Bh", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Hs", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Mt", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Ds", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Rg", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Cn", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Nh", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Fl", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Mc", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Lv", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Ts", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Og", 1, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Zy", 0, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Zz", 0, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Zu", 0, 1, {{0}, {0}, {1}, {0}, {0}}},
+  {"Zv", 0, 1, {{0}, {0}, {2}, {0}, {0}}},
+  {"Zw", 0, 1, {{0}, {0}, {3}, {0}, {0}}},
+  {"Zx", 0, 1, {{0}, {0}, {1, 2}, {0}, {0}}},
+  };
+  return d;
+}
+
+static const int cnPNPN[][16] = {{1,3,3,1,2,3,0,3,0,0,0,0,0,0,0,0}, {192,3,3,3,3,1,0,0,4,2,0,0,0,0,0,0}, {192,2,2,3,5,1,0,0,4,2,0,2,0,0,0,0}, {192,2,2,2,0,0,0,0,0,0,0,0,0,0,0,0}, {16,2,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnNPNP[][16] = {{1,3,3,1,2,3,0,3,0,0,0,0,0,0,0,0}, {192,3,3,3,3,2,0,0,4,1,0,0,0,0,0,0}, {192,2,2,3,5,1,0,1,4,1,0,1,0,0,0,0}, {192,1,1,2,0,0,0,0,0,0,0,0,0,0,0,0}, {16,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnNPN[][16] = {{1,2,2,1,2,2,0,2,0,0,0,0,0,0,0,0}, {192,2,2,3,3,1,0,0,4,1,0,0,0,0,0,0}, {192,2,2,3,5,1,0,1,4,1,0,1,0,0,0,0}, {192,1,1,2,0,0,0,0,0,0,0,0,0,0,0,0}, {16,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnPNP[][16] = {{1,2,2,1,2,2,0,2,0,0,0,0,0,0,0,0}, {192,2,2,3,3,1,0,0,4,1,0,0,0,0,0,0}, {192,1,1,3,5,1,0,0,4,1,0,1,0,0,0,0}, {192,1,1,2,0,0,0,0,0,0,0,0,0,0,0,0}, {16,2,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnMNP[][16] = {{1,2,1,2,2,1,0,1,3,1,0,0,0,0,0,0}, {16,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0}, {272,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnPNM[][16] = {{1,2,2,1,2,2,0,2,0,0,0,0,0,0,0,0}, {192,2,2,3,3,1,0,0,4,1,0,0,0,0,0,0}, {16,2,0,1,0,0,0,0,0,0,0,0,0,0,0,0}, {272,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnEN[][16] = {{1,1,0,1,2,1,0,0,0,0,0,0,0,0,0,0}, {192,1,1,2,3,1,0,1,0,0,0,0,0,0,0,0}, {192,1,1,3,4,1,0,0,6,1,0,0,0,0,0,0}, {192,1,1,2,5,1,0,1,0,0,0,0,0,0,0,0}, {1040,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0}, {1296,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnNMN[][16] = {{1,2,2,1,2,2,0,2,0,0,0,0,0,0,0,0}, {192,2,2,3,3,1,0,0,4,1,0,0,0,0,0,0}, {192,1,1,3,5,1,0,0,4,1,0,1,0,0,0,0}, {192,1,1,2,0,0,0,0,0,0,0,0,0,0,0,0}, {272,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnNE[][16] = {{1,1,1,1,2,1,0,1,0,0,0,0,0,0,0,0}, {192,1,1,3,3,1,0,0,5,1,0,0,0,0,0,0}, {192,1,1,2,4,1,0,1,0,0,0,0,0,0,0,0}, {16,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0}, {272,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnNEN[][16] = {{1,2,2,1,2,2,0,2,0,0,0,0,0,0,0,0}, {192,2,2,3,3,1,0,0,4,1,0,0,0,0,0,0}, {192,2,2,3,5,1,0,1,4,1,0,1,0,0,0,0}, {192,1,1,3,6,1,0,0,0,0,0,0,0,0,0,0}, {16,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0}, {272,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnNP[][16] = {{1,1,1,1,2,1,0,1,0,0,0,0,0,0,0,0}, {16,1,1,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnPN[][16] = {{1,1,1,1,2,1,0,1,0,0,0,0,0,0,0,0}, {192,1,1,2,3,1,0,0,0,0,0,0,0,0,0,0}, {16,2,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnNM[][16] = {{1,1,1,1,2,1,0,1,0,0,0,0,0,0,0,0}, {192,1,1,2,3,1,0,0,0,0,0,0,0,0,0,0}, {272,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnMN[][16] = {{1,1,0,1,2,1,0,0,0,0,0,0,0,0,0,0}, {272,1,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnP_[][16] = {{1,0,0,1,2,1,1,0,0,0,0,0,0,0,0,0}, {16,2,0,1,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnM_[][16] = {{1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnN_[][16] = {{1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0}};
+static const int cnMe[][16] = {{1,0,0,3,2,16,0,0,4,16,0,0,0,0,0,0}, {192,16,16,2,3,16,0,16,0,0,0,0,0,0,0,0}, {2064,16,16,1,0,0,0,0,0,0,0,2,0,0,0,0}, {2320,16,0,1,0,0,0,0,0,0,0,0,0,0,0,0}, {2048,0,0,3,1,3,0,0,0,0,0,0,0,0,0,0}};
+
+
+}  // namespace restore_detail
+}  // namespace lf::chem::inchi
+namespace lf::chem::inchi {
+
+// the JS `at[i]` atomsFromComponent builds (restoreParsed's one-atom component has the same fields, symbol empty)
+struct RestoreAtom {
+  int z = 0;
+  std::string symbol;
+  int valence = 0;
+  std::vector<int> neighbor, bondType;
+  int chemBondsValence = 0, numH = 0, endpoint = 0;
+  std::vector<int> sbOrd;
+  int sbCount = 0, pParity = 0, charge = 0, radical = 0;
+};
+
+// VAL_AT, the per-atom restore info (pVA)
+struct ValAt {
+  int cNumValenceElectrons = 0, cPeriodicRowNumber = 0, cPeriodicNumber = 0, cMetal = 0, cMinRingSize = 0;
+  int cInitFreeValences = 0, cnListIndex = 0, cInitCharge = 0, cNumBondsToMetal = 0;
+  int nCMinusGroupEdge = 0, nCPlusGroupEdge = 0, nTautGroupEdge = 0;
+  int cInitFlowToMetal = 0, cInitValenceToMetal = 0, cInitOrigValenceToMetal = 0;
+  int cDoNotAddH = 0;   // JS: undefined until getAtomRestoreInfo sets it
+};
+
+// TC_GROUP (pTCG)
+struct TCGroup {
+  int type = 0, ordNum = 0, numEdges = 0, stCap = 0, stFlow = 0, edgesCap = 0, edgesFlow = 0;
+  int vertex = -1, forwardEdge = -1, backwardEdge = -1, tgNumH = 0, tgNumMinus = 0;
+  int restoreFlags = 0, setMinus = 0;   // set only by FixMobileHRestoredStructure; JS: undefined (read `?? 0`)
+};
+
+// what buildRestoreNetwork returns
+struct Built {
+  Network net;
+  std::vector<ValAt> pVA;
+  std::vector<TCGroup> pTCG;
+  std::vector<int> nGroup;
+  int numTGroups = 0, addedCharge = 0, chargeOnAtoms = 0, tgroupCharge = 0;
+};
+
+namespace restore_detail {
+
+inline int Z_OF(const std::string& symbol) {
+  const auto& d = elData();
+  for (size_t i = 0; i < d.size(); ++i)
+    if (symbol == d[i].symbol) return (int)i + 1;
+  return 0;
+}
+
+}  // namespace restore_detail
+
+inline int elementNumber(const std::string& symbol) { return restore_detail::Z_OF(symbol); }   // Z_OF.get ?? 0
+inline std::string elementSymbol(int z) { return restore_detail::elData()[z - 1].symbol; }
+
+namespace restore_detail {
+
+inline int getElValence(int z, int charge, int k) {
+  if (charge < -2 || charge > 2 || k >= 5) return 0;
+  const auto& v = elData()[z - 1].valence[charge + 2];
+  return k < (int)v.size() ? v[k] : 0;   // `?? 0`
+}
+inline bool isMetal(int z) { return (elData()[z - 1].metal & 3) != 0; }
+inline int skipAddH(int z) { return elData()[z - 1].skipAddH; }
+
+}  // namespace restore_detail
+
+// get_sp_element_type: [type, row].
+inline std::pair<int, int> spElementType(int z) {
+  int type = 0;
+  int row = 0;
+  if (z == 1) { type = 1; row = 0; } else if (z == 2) { type = 0; row = 0; }
+  else if (z <= 10) { type = z - 1; row = 1; } else if (z <= 18) { type = z - 9; row = 2; }
+  else if (z <= 20) { type = z - 17; row = 3; } else if (z <= 30) { type = 0; row = 3; }
+  else if (z <= 36) { type = z - 27; row = 3; } else if (z <= 38) { type = z - 35; row = 4; }
+  else if (z <= 48) { type = 0; row = 4; } else if (z <= 54) { type = z - 45; row = 4; }
+  else if (z <= 56) { type = z - 53; row = 5; } else if (z <= 80) { type = 0; row = 5; }
+  else if (z <= 86) { type = z - 77; row = 5; } else if (z <= 88) { type = z - 85; row = 6; }
+  else { type = 0; row = 6; }
+  return {type == 9 ? 0 : type, row};
+}
+
+// ichi_bns.h vertex types
+constexpr int VT_ATOM = 0x1;
+constexpr int VT_ENDPOINT = 0x2;
+constexpr int VT_TGROUP = 0x4;
+constexpr int EDGE_FORBIDDEN_MASK = 1;
+constexpr int EDGE_FORBIDDEN_TEMP = 2;
+
+namespace restore_detail {
+
+constexpr int VT_C_GROUP = 0x10;
+constexpr int VT_SUPER_TGROUP = 0x20;
+constexpr int VT_TEMP = 0x40;
+constexpr int VT_AUX = 0x80;
+constexpr int VT_C_NEGATIVE = 0x100;
+constexpr int VT_METAL_GR = 0x800;
+constexpr int VT_C_POS = VT_C_GROUP;
+constexpr int VT_C_NEG = VT_C_GROUP | VT_C_NEGATIVE;
+constexpr int VT_C_POS_C = VT_C_POS | 0x400;
+constexpr int VT_C_NEG_C = VT_C_NEG | 0x400;
+constexpr int VT_C_POS_M = VT_C_POS | VT_METAL_GR;
+constexpr int VT_C_NEG_M = VT_C_NEG | VT_METAL_GR;
+constexpr int VT_C_POS_ALL = VT_SUPER_TGROUP | VT_C_GROUP;
+constexpr int VT_C_NEG_ALL = VT_C_POS_ALL | VT_C_NEGATIVE;
+constexpr int VT_CHRG_STRUCT = VT_AUX | VT_TEMP;
+constexpr int VT_YVCONNECTOR = VT_AUX;
+inline bool isCGroup(int t) { return (t & VT_C_POS_ALL) == VT_C_GROUP; }
+inline bool isMGroup(int t) { return t == VT_METAL_GR; }
+inline bool isChrgStruct(int t) { return (t & VT_AUX) != 0 && (t & VT_TEMP) != 0; }
+
+constexpr int N_ = 1;
+constexpr int P_ = 2;
+constexpr int M_ = 4;
+inline int bits(int a, int b = 0, int c = 0, int d = 0) { return ((((((d << 3) | c) << 3) | b) << 3) | a); }
+
+// ichirvr1.c cnList: [type, cap, flow, valence, n1, cap1, forbidden1, flow1, n2, ...]
+struct CnEdge { int neigh, cap, forbidden, flow; };
+struct CnVertex { int type, cap, flow, valence; std::vector<CnEdge> e; };
+struct CnEntry { int len, bits, charge; std::vector<CnVertex> pCN; };
+
+template <size_t R>
+inline CnEntry cnEntry(const int (&rows)[R][16], int b, int charge) {
+  CnEntry c;
+  c.len = (int)R;
+  c.bits = b;
+  c.charge = charge;
+  for (size_t i = 0; i < R; ++i) {
+    const int* r = rows[i];
+    CnVertex v{r[0], r[1], r[2], r[3], {}};
+    for (int k = 0; k < 3; ++k) {
+      CnEdge e{r[4 + 4 * k], r[5 + 4 * k], r[6 + 4 * k], r[7 + 4 * k]};
+      if (e.neigh) v.e.push_back(e);
+    }
+    c.pCN.push_back(v);
+  }
+  return c;
+}
+inline const std::vector<CnEntry>& CN_LIST() {
+  static const std::vector<CnEntry> list = {
+      cnEntry(cnPNPN, bits(P_, N_, P_, N_), 0), cnEntry(cnNPNP, bits(N_, P_, N_, P_), 0),
+      cnEntry(cnNPN, bits(N_, P_, N_), 0),      cnEntry(cnPNP, bits(P_, N_, P_), 0),
+      cnEntry(cnMNP, bits(M_, N_, P_), 0),      cnEntry(cnPNM, bits(P_, N_, M_), 0),
+      cnEntry(cnEN, bits(P_ | M_, N_), 0),      cnEntry(cnNMN, bits(N_, M_, N_), 0),
+      cnEntry(cnNE, bits(N_, P_ | M_), 0),      cnEntry(cnNEN, bits(N_, M_ | N_, N_), 0),
+      cnEntry(cnNP, bits(N_, P_), 0),           cnEntry(cnPN, bits(P_, N_), 0),
+      cnEntry(cnNM, bits(N_, M_), 0),           cnEntry(cnMN, bits(M_, N_), 0),
+      cnEntry(cnP_, bits(P_), 0),               cnEntry(cnM_, bits(M_), -1),
+      cnEntry(cnN_, bits(N_), 0),               cnEntry(cnMe, -1, 0),
+  };
+  return list;
+}
+
+}  // namespace restore_detail
+
+inline const int CN_BITS_MNP = restore_detail::bits(restore_detail::M_, restore_detail::N_, restore_detail::P_);
+inline const int CN_BITS_MN = restore_detail::bits(restore_detail::M_, restore_detail::N_);
+
+namespace restore_detail {
+
+constexpr int TREAT_ATOM_AS_METAL = 99;
+constexpr int BOND_SINGLE = 1;
+constexpr int BOND_DOUBLE = 2;
+constexpr int BOND_TRIPLE = 3;
+constexpr int BOND_ALTERN = 4;
+constexpr int BOND_STEREO = 0x11;   // ichirvrs.h BOND_TYPE_STEREO, replaced before any BNS
+
+// bMayBeACationInMobileHLayer.
+inline bool mayBeCation(std::vector<RestoreAtom>& at, std::vector<ValAt>& pVA, int iat, bool mobileH) {
+  if (!mobileH || !at[iat].numH) return true;
+  int cVal;
+  switch (at[iat].z) {
+    case 7: case 15: cVal = 4; break;
+    case 8: case 16: case 34: case 52: cVal = 3; break;
+    default: return true;
+  }
+  if (at[iat].valence + at[iat].numH <= cVal) {
+    for (int n : at[iat].neighbor) {
+      if (at[n].valence == 4 && at[n].chemBondsValence == 4 && !at[n].numH && pVA[n].cNumValenceElectrons == 3 &&
+          pVA[n].cPeriodicRowNumber == 1)
+        return true;
+    }
+    return false;
+  }
+  return true;
+}
+
+struct ChargeVal { int nValence = 0, nCharge = 0, nValenceOrderingNumber = 0; };
+
+inline int cmpChargeVal(const ChargeVal& a, const ChargeVal& b) {
+  int r;
+  if ((r = a.nValence - b.nValence)) return r;
+  if ((r = std::abs(a.nCharge) - std::abs(b.nCharge))) return r;
+  if ((r = b.nCharge - a.nCharge)) return r;
+  return a.nValenceOrderingNumber - b.nValenceOrderingNumber;
+}
+
+// clean_charge_val; sorts in place (insertion sort, stable) and returns the new length.
+inline int cleanChargeVal(std::vector<ChargeVal>& cv, std::vector<RestoreAtom>& at, std::vector<ValAt>& pVA, int iat,
+                          int isMetalAtom, bool mobileH) {
+  const RestoreAtom& a = at[iat];
+  const int z = a.z;
+  const int numBonds = a.valence;
+  const int minValence = a.valence + a.numH;
+  const bool tautomeric = a.endpoint != 0;
+  const bool fixedHTautomeric = false;   // mobile-H only
+  const int doNotAddH = skipAddH(z);
+  const int nNumValenceEl = spElementType(z).first - 1;
+  const int nPeriod = spElementType(z).second;
+  if (cv.empty()) return 0;
+  for (size_t k = 1; k < cv.size(); k += 1) {
+    for (size_t j = k; j > 0 && cmpChargeVal(cv[j - 1], cv[j]) > 0; j -= 1) std::swap(cv[j - 1], cv[j]);
+  }
+  if (isMetalAtom && doNotAddH) return std::min(1, (int)cv.size());
+  int nNumEqAbsCharges = 0;
+  int j = 0;
+  for (int i = 0; i < (int)cv.size() && j < (nNumEqAbsCharges ? 3 + nNumEqAbsCharges : 4); i += 1) {
+    const ChargeVal c = cv[i];
+    if (std::abs(c.nCharge) > 1) continue;
+    if (BOND_TRIPLE + BOND_DOUBLE * (minValence - 1) < c.nValence) continue;
+    if ((tautomeric || (j && fixedHTautomeric)) && c.nCharge < 0) continue;
+    if ((tautomeric || fixedHTautomeric) && c.nCharge > 0) continue;
+    if (j && !mayBeCation(at, pVA, iat, mobileH) && c.nCharge > 0) {
+      if (i + 1 < (int)cv.size() && c.nValence == cv[i + 1].nValence && c.nCharge == -cv[i + 1].nCharge) i += 1;
+      continue;
+    }
+    if (j && !tautomeric && c.nValence == cv[j - 1].nValence && c.nCharge == -cv[j - 1].nCharge) {
+      if (nNumValenceEl == 4 && c.nCharge && !nNumEqAbsCharges) {
+        cv[j] = c;
+        j += 1;
+        nNumEqAbsCharges += 1;
+      }
+      continue;
+    }
+    if (nNumValenceEl == 5 && nPeriod == 1 && a.numH && j && !mobileH && c.nValence == 5 && !c.nCharge) continue;
+    if (j && c.nValence > cv[j - 1].nValence + 1) break;
+    cv[j] = c;
+    j += 1;
+  }
+  int len = j;
+  if (!nNumEqAbsCharges && numBonds < 3 && len == 4) len -= 1;
+  return len;
+}
+
+// GetAtomRestoreInfo: pVA.cnListIndex, cInitCharge, cInitFreeValences.
+inline int getAtomRestoreInfo(std::vector<RestoreAtom>& at, int iat, std::vector<ValAt>& pVA, bool mobileH) {
+  RestoreAtom& a = at[iat];
+  ValAt& va = pVA[iat];
+  const int z = a.z;
+  va.cDoNotAddH = skipAddH(z);
+  int metalBonds = 0;
+  int nonMetalBonds = 0;
+  int nToMetal = 0;
+  for (int i = 0; i < a.valence; i += 1) {
+    const int bt = a.bondType[i];
+    const int v = bt <= BOND_TRIPLE ? std::max(BOND_SINGLE, bt) : BOND_SINGLE;
+    if (pVA[a.neighbor[i]].cMetal) { nToMetal += 1; metalBonds += v; } else nonMetalBonds += v;
+  }
+  if (va.cMetal) { metalBonds += nonMetalBonds; nonMetalBonds = 0; nToMetal = a.valence; }
+  const int bondsChemValence = metalBonds + nonMetalBonds;
+  int altDelta = 0;
+  if (a.chemBondsValence > bondsChemValence) {
+    if (a.chemBondsValence - bondsChemValence > 1) a.chemBondsValence = bondsChemValence + 1;
+    altDelta = a.chemBondsValence - bondsChemValence;
+  }
+  va.cNumBondsToMetal = nToMetal;
+  if (z == 1) return 0;
+  const int numH = a.numH;
+  const int numBonds = a.valence;
+  if (!numBonds && !numH) return 0;
+  const int curChemValence = bondsChemValence + altDelta + numH;
+  // pSrm->bMetalAddFlower = 1, nMetalInitBondOrder = 1, nMetalMinBondOrder = 0, nMetalInitEdgeFlow = 1
+  const int curFixed = curChemValence;
+  va.cInitOrigValenceToMetal = metalBonds;
+  va.cInitValenceToMetal = metalBonds;
+  va.cInitFlowToMetal = metalBonds;   // - nToMetal * nMetalMinBondOrder(0)
+  if (va.cMetal) {
+    va.cInitFreeValences += altDelta;
+    va.cnListIndex = 17 + 1;
+    return 0;
+  }
+  if (!getElValence(z, 0, 0)) {
+    va.cInitFreeValences = a.chemBondsValence - a.valence;
+    return TREAT_ATOM_AS_METAL;
+  }
+  std::vector<ChargeVal> cv;
+  for (int charge = -2; charge <= 2; charge += 1) {
+    for (int i = 0; i < 5; i += 1) {
+      const int known = getElValence(z, charge, i);
+      if (curFixed > known || !known) continue;
+      if (BOND_TRIPLE + BOND_DOUBLE * (numBonds - 1) + numH < known) continue;
+      cv.push_back(ChargeVal{known, charge, i});
+    }
+  }
+  int nSel = cleanChargeVal(cv, at, pVA, iat, va.cMetal, mobileH);
+  if (!nSel) return TREAT_ATOM_AS_METAL;
+  int arr[5] = {0, 0, 0, 0, 0};
+  int len = 0;
+  for (int i = 0; i < nSel && len < 4; i += 1) {
+    switch (cv[i].nCharge) {
+      case -1: arr[len] |= M_; break;
+      case 0: arr[len] |= N_; break;
+      case 1: arr[len] |= P_; break;
+      default: throw std::runtime_error("inchi-restore: charge state");
+    }
+    if (!(i + 1 < nSel && cv[i].nValence == cv[i + 1].nValence && cv[i].nCharge &&
+          cv[i].nCharge == -cv[i + 1].nCharge))
+      len += 1;
+  }
+  if (!len || len > 4) throw std::runtime_error("inchi-restore: charge states");
+  if (len + 1 == nSel && nSel == 4) { len -= 1; nSel -= 1; arr[len] = 0; }
+  if (len == 1 && arr[0] == (P_ | M_) && cv[0].nValence + 1 > BOND_TRIPLE + BOND_DOUBLE * (numBonds - 1) + numH) {
+    arr[len] = N_;
+    len += 1;
+    // JS `cv[nSel] = {...}`: a store past the end grows the array
+    if ((int)cv.size() <= nSel) cv.resize(nSel + 1);
+    cv[nSel] = ChargeVal{cv[nSel - 1].nValence, 0, 0};
+  }
+  for (;;) {
+    const int b = bits(arr[0], arr[1], arr[2], arr[3]);
+    int j = -1;
+    for (size_t q = 0; q < CN_LIST().size(); ++q)
+      if (CN_LIST()[q].bits == b) { j = (int)q; break; }
+    if (j >= 0) {
+      va.cnListIndex = j + 1;
+      va.cInitCharge = CN_LIST()[j].charge;
+      const int free = cv[0].nValence - curFixed;
+      if (free < 0) throw std::runtime_error("inchi-restore: free valence");
+      va.cInitFreeValences = free;
+      return 1;
+    }
+    if (len > 1 && len + 1 == nSel) { len -= 1; arr[len] = 0; continue; }
+    if (nSel == 4) { len -= 1; arr[len] = 0; nSel -= 1; continue; }
+    throw std::runtime_error("inchi-restore: no ChargeStruct");
+  }
+}
+
+// The vertex/edge store the search runs on (inchi-bns.js reads these fields).
+inline int newVertex(Network& net, int type = 0) {
+  BnsVertex v;
+  v.type = type;
+  net.vertices.push_back(v);
+  return (int)net.vertices.size() - 1;
+}
+inline int connect(Network& net, int a, int b, int cap, int flow, int forbidden = 0) {
+  const int e = (int)net.edges.size();
+  BnsEdge ed;
+  ed.n1 = std::min(a, b); ed.n12 = a ^ b; ed.cap = cap; ed.flow = flow; ed.cap0 = cap; ed.flow0 = flow;
+  ed.forbidden = forbidden;
+  net.edges.push_back(ed);
+  net.vertices[a].edges.push_back(e);
+  net.vertices[b].edges.push_back(e);
+  return e;
+}
+inline void addStCapFlow(BnsVertex& v, int cap, int flow) {
+  v.cap += cap; v.flow += flow; v.cap0 = v.cap; v.flow0 = v.flow;
+}
+inline void addEdgeFlow(Network& net, int edgeCap, int edgeFlow, int e, int src, int dst) {
+  BnsEdge& ed = net.edges[e];
+  ed.cap += edgeCap; ed.flow += edgeFlow; ed.cap0 = ed.cap; ed.flow0 = ed.flow;
+  BnsVertex& d = net.vertices[dst];
+  d.cap += edgeCap; d.cap0 = d.cap; d.flow += edgeFlow; d.flow0 = d.flow;
+  BnsVertex& s = net.vertices[src];
+  s.flow += edgeFlow; s.flow0 = s.flow;
+}
+
+// TCGR_TYPE
+namespace TCG {
+constexpr int Plus0 = 0, Minus0 = 2, Plus_C0 = 4, Minus_C0 = 6, Plus_M0 = 8, Minus_M0 = 10, MeFlower0 = 12,
+              MeFlower1 = 13, MeFlower2 = 14, MeFlower3 = 15, Plus = 16, Minus = 17;
+}
+
+inline int indexOf(const std::vector<int>& v, int x) {
+  for (size_t i = 0; i < v.size(); ++i)
+    if (v[i] == x) return (int)i;
+  return -1;
+}
+inline bool includes(const std::vector<int>& v, int x) { return indexOf(v, x) >= 0; }
+
+// The smallest ring through bond `ord` of atom `a` (is_bond_in_Nmax_memb_ring), 0 if none.
+inline int minRingThroughBond(std::vector<RestoreAtom>& at, int a, int ord, int max) {
+  const int b = at[a].neighbor[ord];
+  std::map<int, int> dist{{b, 1}};
+  std::vector<int> queue{b};
+  for (size_t q = 0; q < queue.size(); q += 1) {
+    const int u = queue[q];
+    if (dist.at(u) >= max) break;
+    for (int w : at[u].neighbor) {
+      if (u == b && w == a) continue;
+      if (w == a) return dist.at(u) + 1;
+      if (!dist.count(w)) { dist[w] = dist.at(u) + 1; queue.push_back(w); }
+    }
+  }
+  return 0;
+}
+
+// nTautEndpointEdgeCap.
+inline int tautEndpointEdgeCap(std::vector<RestoreAtom>& at, std::vector<ValAt>& pVA, int i) {
+  int cap = pVA[i].cInitFreeValences;
+  if (pVA[i].cnListIndex > 0) {
+    const auto& pCN = CN_LIST()[pVA[i].cnListIndex - 1].pCN;
+    cap += pCN[0].cap - pCN[0].flow;
+  }
+  int excess = 0;
+  for (int k : at[i].sbOrd) {
+    if (at[i].bondType[k] < BOND_TRIPLE) excess += at[i].bondType[k] - BOND_SINGLE;
+  }
+  const int bv = (at[i].chemBondsValence - at[i].valence) - excess;
+  if (bv < 0) throw std::runtime_error("inchi-restore: endpoint cap");
+  return cap + bv;
+}
+
+// Edge indices of a vertex that `forbid` marks, as ForbidCarbonChargeEdges & co. return.
+inline std::vector<int> forbidEdges(Network& net, const std::vector<int>& list, int mask) {
+  std::vector<int> out;
+  for (int e : list) {
+    if (e >= 0 && !(net.edges[e].forbidden & mask)) { net.edges[e].forbidden |= mask; out.push_back(e); }
+  }
+  return out;
+}
+inline void unforbid(Network& net, const std::vector<int>& list, int mask) {
+  for (int e : list) net.edges[e].forbidden &= ~mask;
+}
+
+}  // namespace restore_detail
+
+// RestoreAtomMakeBNS's network for one component: GetAtomRestoreInfo, nCountBnsSizes, nAddSuperCGroups,
+// AllocateAndInitTCGBnStruct, AddTGroups2TCGBnStruct and AddCGroups2TCGBnStruct.
+inline Built buildRestoreNetwork(std::vector<RestoreAtom>& at, const std::vector<MobileGroup>& groups, int totalCharge,
+                                 bool mobileH = true) {
+  using namespace restore_detail;
+  const int n = (int)at.size();
+  std::vector<ValAt> pVA;
+  for (const auto& a : at) {
+    const auto tr = spElementType(a.z);
+    ValAt v;
+    v.cNumValenceElectrons = tr.first - 1;
+    v.cPeriodicRowNumber = tr.second;
+    v.cPeriodicNumber = a.z;
+    v.cMetal = isMetal(a.z) ? 1 : 0;
+    pVA.push_back(v);
+  }
+  for (int i = 0; i < n; i += 1) {
+    if (pVA[i].cMetal && (at[i].pParity || at[i].sbCount)) pVA[i].cMetal = 0;   // bStereoRemovesMetalFlag = 0: no
+    if (at[i].valence == 2 && !at[i].numH) pVA[i].cMinRingSize = minRingThroughBond(at, i, 0, 99);
+  }
+  for (int i = 0; i < n; i += 1) {
+    if (pVA[i].cMetal && at[i].valence) throw std::runtime_error("inchi-restore: a metal bonded in a molecule is not ported");
+  }
+  int chargeOnAtoms = 0;
+  bool moreMetals = false;
+  for (int i = 0; i < n; i += 1) {
+    pVA[i].cInitFreeValences = 0;
+    const int r = getAtomRestoreInfo(at, i, pVA, mobileH);
+    if (r == TREAT_ATOM_AS_METAL && !pVA[i].cMetal) moreMetals = true;
+    chargeOnAtoms += pVA[i].cInitCharge;
+  }
+  if (moreMetals) throw std::runtime_error("inchi-restore: an atom the library treats as a metal is not ported");
+
+  // ---- nCountBnsSizes
+  std::vector<TCGroup> pTCG;
+  auto registerG = [&](int type, int ord, int vcap, int vflow, int ecap, int eflow, int nEdges) {
+    int i = -1;
+    for (size_t q = 0; q < pTCG.size(); ++q)
+      if (pTCG[q].type == type && pTCG[q].ordNum == ord) { i = (int)q; break; }
+    int created = 0;
+    if (i < 0) {
+      TCGroup g;
+      g.type = type;
+      g.ordNum = ord;
+      pTCG.push_back(g);
+      i = (int)pTCG.size() - 1;
+      created = i + 1;
+    }
+    TCGroup& g = pTCG[i];
+    g.numEdges += nEdges; g.stCap += vcap; g.stFlow += vflow; g.edgesCap += ecap; g.edgesFlow += eflow;
+    return created;
+  };
+  int tgroupCharge = 0;
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& g = groups[i];
+    const int r = registerG(VT_TGROUP, (int)i + 1, g.hydrogens + g.minus, 0, 0, 0, (int)g.endpoints.size());
+    tgroupCharge -= g.minus;
+    if (r > 0) { pTCG[r - 1].tgNumH = g.hydrogens; pTCG[r - 1].tgNumMinus = g.minus; }
+  }
+  for (int i = 0; i < n; i += 1) {
+    if (pVA[i].cnListIndex) {
+      const CnEntry& cn = CN_LIST()[pVA[i].cnListIndex - 1];
+      if (cn.bits != -1) {
+        for (const auto& v : cn.pCN) {
+          for (const auto& e : v.e) {
+            const int nt = cn.pCN[e.neigh - 1].type;
+            if (isCGroup(nt)) {
+              if (registerG(nt, 0, 0, 0, e.cap, e.flow, 1) > 0) registerG(nt, 0, 0, 0, 0, 0, 1);
+            }
+            if (isCGroup(v.type)) {
+              if (registerG(v.type, 0, 0, 0, e.cap, e.flow, 1) > 0) registerG(v.type, 0, 0, 0, 0, 0, 1);
+            }
+          }
+          if (v.type & VT_ATOM) continue;
+          if (isChrgStruct(v.type)) continue;
+          if (!isCGroup(v.type)) throw std::runtime_error("inchi-restore: ChargeStruct vertex");
+          registerG(v.type, 0, v.cap, v.flow, 0, 0, 0);
+        }
+      }
+    }
+    // JS: `continue` on a metal ChargeStruct skips the endpoint registration below
+    if (pVA[i].cnListIndex && CN_LIST()[pVA[i].cnListIndex - 1].bits == -1) continue;
+    if (at[i].endpoint) {
+      registerG(VT_TGROUP, at[i].endpoint, 0, 0, tautEndpointEdgeCap(at, pVA, i), 0, 0);
+    }
+  }
+  const int numTGroups = (int)groups.size();
+
+  // ---- nAddSuperCGroups
+  std::vector<int> nGroup(18, -1);
+  for (size_t i = 0; i < pTCG.size(); ++i) {
+    const TCGroup& g = pTCG[i];
+    if (g.type & VT_TGROUP) continue;
+    int k;
+    if (g.type == VT_C_POS) k = TCG::Plus0;
+    else if (g.type == VT_C_NEG) k = TCG::Minus0;
+    else if (g.type == VT_C_POS_C) k = TCG::Plus_C0;
+    else if (g.type == VT_C_NEG_C) k = TCG::Minus_C0;
+    else if (g.type == VT_C_POS_M) k = TCG::Plus_M0;
+    else if (g.type == VT_C_NEG_M) k = TCG::Minus_M0;
+    else throw std::runtime_error("inchi-restore: group type");
+    nGroup[k] = (int)i;
+  }
+  if (nGroup[TCG::Plus0] >= 0 || nGroup[TCG::Plus_C0] >= 0 || nGroup[TCG::Plus_M0] >= 0) {
+    nGroup[TCG::Plus] = registerG(VT_C_POS_ALL, 0, 0, 0, 0, 0, 1) - 1;
+  }
+  if (nGroup[TCG::Minus0] >= 0 || nGroup[TCG::Minus_C0] >= 0 || nGroup[TCG::Minus_M0] >= 0) {
+    nGroup[TCG::Minus] = registerG(VT_C_NEG_ALL, 0, 0, 0, 0, 0, 1) - 1;
+  }
+
+  // ---- AllocateAndInitTCGBnStruct: atoms and bonds
+  Network net;
+  for (int i = 0; i < n; i += 1) {
+    const int v = newVertex(net, VT_ATOM);
+    net.vertices[v].cap = net.vertices[v].cap0 = (at[i].chemBondsValence - at[i].valence) + pVA[i].cInitFreeValences;
+  }
+  std::vector<std::vector<int>> bondEdge;
+  for (const auto& a : at) bondEdge.push_back(std::vector<int>(a.valence, -1));
+  for (int i = 0; i < n; i += 1) {
+    int stFlow = 0;
+    for (int j = 0; j < at[i].valence; j += 1) {
+      const int nb = at[i].neighbor[j];
+      if (at[i].bondType[j] != BOND_SINGLE && at[i].bondType[j] != BOND_DOUBLE && at[i].bondType[j] != BOND_TRIPLE) {
+        at[i].bondType[j] = BOND_SINGLE;
+      }
+      if (nb > i) {
+        const int k = indexOf(at[nb].neighbor, i);
+        const int flow = at[i].bondType[j] - 1;
+        int forbidden = 0;
+        if (at[i].bondType[j] == BOND_DOUBLE && includes(at[i].sbOrd, j)) forbidden = EDGE_FORBIDDEN_MASK;
+        const int e = (int)net.edges.size();
+        BnsEdge ed;
+        ed.n1 = i; ed.n12 = i ^ nb; ed.cap = 2; ed.flow = flow; ed.cap0 = 2; ed.flow0 = flow; ed.forbidden = forbidden;
+        net.edges.push_back(ed);
+        bondEdge[i][j] = e;
+        bondEdge[nb][k] = e;
+        stFlow += flow;
+      } else {
+        stFlow += net.edges[bondEdge[i][j]].flow;
+      }
+    }
+    net.vertices[i].edges = bondEdge[i];
+    net.vertices[i].flow = net.vertices[i].flow0 = stFlow;
+  }
+
+  // ---- AddTGroups2TCGBnStruct
+  std::map<int, int> tVertex;   // a sparse JS array indexed by ordNum
+  for (auto& g : pTCG) {
+    if (!(g.type & VT_TGROUP)) continue;
+    const int v = newVertex(net, g.type);
+    net.vertices[v].cap = net.vertices[v].cap0 = g.stCap;
+    g.vertex = v;
+    tVertex[g.ordNum] = v;
+  }
+  for (int i = 0; i < n; i += 1) {
+    if (!at[i].endpoint) continue;
+    const int vt = tVertex.at(at[i].endpoint);
+    BnsVertex& ve = net.vertices[i];
+    ve.type |= VT_ENDPOINT;
+    int cap = ve.cap - ve.flow;
+    cap = std::max(std::min(cap, 2), 0);
+    connect(net, i, vt, cap, 0);
+    pVA[i].nTautGroupEdge = (int)net.edges.size();
+  }
+
+  // ---- AddCGroups2TCGBnStruct
+  const int fstCgGroup = numTGroups;
+  const int numCg = (int)pTCG.size() - numTGroups;
+  int addedCharge = 0;
+  if (numCg > 0) {
+    const int fstCgVertex = (int)net.vertices.size();
+    for (int i = 0; i < numCg; i += 1) {
+      TCGroup& g = pTCG[i + fstCgGroup];
+      const int v = newVertex(net, g.type);
+      addStCapFlow(net.vertices[v], g.stCap, g.stFlow);
+      g.vertex = v;
+    }
+    auto cgVertexOfType = [&](int type) {
+      for (int j = 0; j < numCg; j += 1) {
+        if (net.vertices[fstCgVertex + j].type == type) return fstCgVertex + j;
+      }
+      return -1;
+    };
+    for (int c = 0; c < n; c += 1) {
+      if (!pVA[c].cnListIndex) continue;
+      const CnEntry& cn = CN_LIST()[pVA[c].cnListIndex - 1];
+      if (cn.bits == -1) throw std::runtime_error("inchi-restore: metal ChargeStruct");
+      const int base = (int)net.vertices.size() - 1;
+      std::vector<int> vOf(cn.len, -1);
+      for (int i1 = 0; i1 < cn.len; i1 += 1) {
+        const CnVertex& t = cn.pCN[i1];
+        if (!isChrgStruct(t.type)) continue;
+        while ((int)net.vertices.size() <= base + i1) newVertex(net, 0);
+        const int v = base + i1;
+        net.vertices[v].type = t.type;
+        addStCapFlow(net.vertices[v], t.cap, t.flow);
+        vOf[i1] = v;
+      }
+      for (int i1 = 0; i1 < cn.len; i1 += 1) {
+        const CnVertex& t1 = cn.pCN[i1];
+        int pv1 = -1;
+        if (t1.type & VT_ATOM) {
+          pv1 = c;
+          addStCapFlow(net.vertices[c], t1.cap, t1.flow);
+        } else if (isCGroup(t1.type)) pv1 = cgVertexOfType(t1.type);
+        else if (isChrgStruct(t1.type)) pv1 = vOf[i1];
+        if (pv1 < 0) throw std::runtime_error("inchi-restore: ChargeStruct vertex");
+        for (const auto& e : t1.e) {
+          const CnVertex& t2 = cn.pCN[e.neigh - 1];
+          int pv2 = -1;
+          if (t2.type & VT_ATOM) {
+            pv2 = c;
+            addStCapFlow(net.vertices[c], t2.cap, t2.flow);
+          } else if (isCGroup(t2.type)) pv2 = cgVertexOfType(t2.type);
+          else if (isChrgStruct(t2.type)) pv2 = vOf[e.neigh - 1];
+          if (pv2 < 0 || pv1 == pv2) throw std::runtime_error("inchi-restore: ChargeStruct edge");
+          const int ie = connect(net, pv1, pv2, e.cap, e.flow, e.forbidden ? EDGE_FORBIDDEN_MASK : 0);
+          const int type = isCGroup(net.vertices[pv1].type)   ? net.vertices[pv1].type
+                           : isCGroup(net.vertices[pv2].type) ? net.vertices[pv2].type
+                                                              : 0;
+          if (type) {
+            if (type & VT_C_NEGATIVE) pVA[c].nCMinusGroupEdge = ie + 1;
+            else pVA[c].nCPlusGroupEdge = ie + 1;
+          }
+        }
+      }
+    }
+    for (int c = 0; c < n; c += 1) {
+      BnsVertex& pv1 = net.vertices[c];
+      for (size_t k = 0; k < pv1.edges.size(); k += 1) {
+        BnsEdge& edge = net.edges[pv1.edges[k]];
+        const int nb = edge.n12 ^ c;
+        if (nb > c || !(net.vertices[nb].type & VT_ATOM)) continue;
+        const int max = std::min({pv1.cap, net.vertices[nb].cap, 2});
+        // JS: at[c].bondType[k] past the bonds is undefined, never BOND_SINGLE
+        if (k < at[c].bondType.size() && at[c].bondType[k] == BOND_SINGLE) { edge.cap = max; edge.cap0 = max; }
+      }
+    }
+    // ConnectSuperCGroup(TCG_Plus), (TCG_Minus), then the (+)/(-) connector
+    auto superConnect = [&](int superK, std::vector<int> addKs) {
+      int i1 = -1;
+      int fst = 0;
+      if (superK >= 0) {
+        i1 = nGroup[superK];
+        if (i1 < 0) return 0;
+      } else fst = 1;
+      std::vector<int> iX{i1};
+      for (int k : addKs) {
+        const int ixx = nGroup[k];
+        if (ixx >= 0 && ixx != i1) iX.push_back(ixx);
+      }
+      const int numGroups = (int)iX.size() - 1;
+      if (numGroups < 1) return 0;
+      const int pv0 = newVertex(net, VT_YVCONNECTOR);
+      std::vector<int> e0X(numGroups + 1, -1);
+      for (int i = fst; i <= numGroups; i += 1) {
+        const int e = connect(net, pv0, pTCG[iX[i]].vertex, 0, 0);
+        e0X[i] = e;
+        if (i) pTCG[iX[i]].forwardEdge = e; else pTCG[iX[i]].backwardEdge = e;
+      }
+      for (int i = 1; i <= numGroups; i += 1) {
+        const TCGroup& g = pTCG[iX[i]];
+        const int nDelta = g.stCap - g.edgesCap;
+        addEdgeFlow(net, g.edgesCap + nDelta, g.edgesCap - g.edgesFlow, e0X[i], g.vertex, pv0);
+      }
+      BnsVertex& v0 = net.vertices[pv0];
+      if (fst == 0) {
+        const int edgeCap = v0.cap;
+        const int edgeFlow = v0.cap - v0.flow;
+        addEdgeFlow(net, edgeCap, edgeFlow, e0X[0], pv0, pTCG[iX[0]].vertex);
+        TCGroup& g = pTCG[iX[0]];
+        g.edgesCap += edgeCap; g.edgesFlow += edgeFlow; g.stCap += edgeCap; g.stFlow += edgeFlow;
+      } else {
+        v0.cap += v0.flow - v0.cap;
+        v0.cap0 = v0.cap;
+      }
+      return numGroups;
+    };
+    superConnect(TCG::Plus, {TCG::Plus0, TCG::Plus_C0, TCG::Plus_M0});
+    superConnect(TCG::Minus, {TCG::Minus0, TCG::Minus_C0, TCG::Minus_M0});
+    const int ret3 = superConnect(-1, {TCG::Plus, TCG::Minus});
+    const int cgCharge = totalCharge - (-tgroupCharge == 0 ? 0 : tgroupCharge) - chargeOnAtoms;
+    if (ret3 > 0) {
+      const int nPM = (int)net.vertices.size() - 1;
+      BnsVertex& vPM = net.vertices[nPM];
+      const bool hasP = nGroup[TCG::Plus] >= 0;
+      const bool hasM = nGroup[TCG::Minus] >= 0;
+      int ePlus = -1;
+      int eMinus = -1;
+      if (vPM.edges.size() == 2 && hasP && hasM) { ePlus = vPM.edges[0]; eMinus = vPM.edges[1]; }
+      else if (vPM.edges.size() == 1 && (int)hasP + (int)hasM == 1) {
+        if (hasP) ePlus = vPM.edges[0]; else eMinus = vPM.edges[0];
+      } else if (hasP || hasM) throw std::runtime_error("inchi-restore: charge connector");
+      const int e = ePlus >= 0 ? ePlus : eMinus;
+      const int vv = e >= 0 ? (net.edges[e].n12 ^ nPM) : -1;
+      if (vv >= 0 && e >= 0) {
+        if (cgCharge > 0) { vPM.cap += cgCharge; vPM.cap0 = vPM.cap; }
+        if (cgCharge < 0) {
+          net.vertices[vv].cap -= cgCharge;
+          net.vertices[vv].cap0 = net.vertices[vv].cap;
+          BnsEdge& ed = net.edges[e];
+          if (ed.cap - ed.flow + cgCharge < 0) ed.cap = ed.flow - cgCharge;
+        }
+        addedCharge = cgCharge;
+      }
+      net.edgePlus = ePlus;
+      net.edgeMinus = eMinus;
+    }
+  }
+  Built built;
+  built.net = std::move(net);
+  built.pVA = std::move(pVA);
+  built.pTCG = std::move(pTCG);
+  built.nGroup = std::move(nGroup);
+  built.numTGroups = numTGroups;
+  built.addedCharge = addedCharge;
+  built.chargeOnAtoms = chargeOnAtoms;
+  built.tgroupCharge = tgroupCharge;
+  return built;
+}
+
+// RunBnsRestoreOnce.
+inline int runBnsRestoreOnce(Network& net) {
+  int total = 0;
+  for (;;) {
+    int delta = 0;
+    for (int pass = 0; pass < MAX_ALTP; pass += 1) {
+      const int d = balancedNetworkSearch(net, true);
+      if (d > 0) delta += d; else break;
+    }
+    total += delta;
+    if (delta <= 0) break;
+  }
+  return total;
+}
+
+namespace restore_detail {
+
+// set_bond_type: a DOUBLE set directly adds to both chem_bonds_valence.
+inline void setBondType(std::vector<RestoreAtom>& at, int a, int b, int type, bool adjust = true) {
+  const int ia = indexOf(at[a].neighbor, b);
+  const int ib = indexOf(at[b].neighbor, a);
+  if (ia < 0 || ib < 0) throw std::runtime_error("inchi-restore: set_bond_type on atoms that are not bonded");
+  if (adjust && type == BOND_DOUBLE) {
+    at[a].chemBondsValence += BOND_DOUBLE - at[a].bondType[ia];
+    at[b].chemBondsValence += BOND_DOUBLE - at[b].bondType[ib];
+  }
+  at[a].bondType[ia] = type;
+  at[b].bondType[ib] = type;
+}
+
+// The atoms from a to b through a cumulene's middle atoms (a, b adjacent for a plain double bond); empty = JS null.
+inline std::vector<int> cumulenePath(std::vector<RestoreAtom>& at, int a, int b) {
+  if (includes(at[a].neighbor, b)) return {a, b};
+  for (int first : at[a].neighbor) {
+    std::vector<int> path{a, first};
+    int prev = a;
+    int cur = first;
+    while (at[cur].valence == 2 && !at[cur].numH && !at[cur].endpoint && path.size() < 22) {
+      const int next = at[cur].neighbor[0] == prev ? at[cur].neighbor[1] : at[cur].neighbor[0];
+      path.push_back(next);
+      if (next == b) return path;
+      prev = cur;
+      cur = next;
+    }
+  }
+  return {};
+}
+
+inline int countOf(const std::vector<int>& v, int x) { return (int)std::count(v.begin(), v.end(), x); }
+
+}  // namespace restore_detail
+
+// The atoms of one parsed InChI component as RestoreAtomConnectionsSetStereo and SetStereoBondTypesFrom0DStereo leave
+// them: neighbours in canonical order, every bond single except the isolated stereo double bonds, the fixed
+// hydrogens, the mobile groups' endpoints.
+inline std::vector<RestoreAtom> atomsFromComponent(const ParsedComponent& comp) {
+  using namespace restore_detail;
+  const int n = (int)comp.atoms.size();
+  std::vector<RestoreAtom> at;
+  for (int i = 0; i < n; ++i) {
+    RestoreAtom a;
+    a.z = elementNumber(comp.atoms[i]);
+    a.symbol = comp.atoms[i];
+    a.numH = comp.fixedH[i];
+    at.push_back(a);
+  }
+  std::vector<std::pair<int, int>> pairs;
+  for (const auto& p : comp.bonds) pairs.push_back(p.first < p.second ? p : std::make_pair(p.second, p.first));
+  std::stable_sort(pairs.begin(), pairs.end(), [](const std::pair<int, int>& x, const std::pair<int, int>& y) {
+    return x.second != y.second ? x.second < y.second : x.first < y.first;
+  });
+  for (const auto& p : pairs) { at[p.second].neighbor.push_back(p.first); at[p.first].neighbor.push_back(p.second); }
+  for (auto& a : at) {
+    std::stable_sort(a.neighbor.begin(), a.neighbor.end());
+    a.valence = (int)a.neighbor.size();
+    a.bondType.assign(a.valence, BOND_SINGLE);
+    a.chemBondsValence = a.valence;
+  }
+  for (size_t gi = 0; gi < comp.groups.size(); ++gi)
+    for (int e : comp.groups[gi].endpoints) at[e].endpoint = (int)gi + 1;
+  // stereo double bonds (/b): mark both ends, then set the bond types
+  for (const auto& sb : comp.stereoBonds) {
+    const std::vector<int> path = cumulenePath(at, sb.a, sb.b);
+    if (path.empty()) continue;
+    at[sb.a].sbCount += 1;
+    at[sb.b].sbCount += 1;
+    at[sb.a].sbOrd.push_back(indexOf(at[sb.a].neighbor, path[1]));
+    at[sb.b].sbOrd.push_back(indexOf(at[sb.b].neighbor, path[path.size() - 2]));
+    const int type = path.size() == 2 ? BOND_STEREO : BOND_DOUBLE;
+    for (size_t j = 1; j < path.size(); j += 1) setBondType(at, path[j - 1], path[j], type);
+  }
+  if (!comp.stereoBonds.empty()) {
+    for (int i = 0; i < n; i += 1) {
+      const int st = countOf(at[i].bondType, BOND_STEREO);
+      const int al = countOf(at[i].bondType, BOND_ALTERN);
+      if (st + al > 1 && st) {
+        for (int j = 0; j < at[i].valence; j += 1) {
+          if (at[i].bondType[j] == BOND_STEREO) setBondType(at, i, at[i].neighbor[j], BOND_ALTERN);
+        }
+      }
+    }
+    for (int i = 0; i < n; i += 1) {
+      const int st = countOf(at[i].bondType, BOND_STEREO);
+      const int al = countOf(at[i].bondType, BOND_ALTERN);
+      if (!st && al) at[i].chemBondsValence += 1;
+      else if (st == 1) {
+        for (int j = 0; j < at[i].valence; j += 1) {
+          if (at[i].bondType[j] == BOND_STEREO) {
+            const int nb = at[i].neighbor[j];
+            setBondType(at, i, nb, BOND_DOUBLE, false);
+            at[i].chemBondsValence += 1;
+            at[nb].chemBondsValence += 1;
+          }
+        }
+      } else if (st + al) throw std::runtime_error("inchi-restore: stereo bond types");
+    }
+  }
+  return at;
+}
+
+// RunBnsRestore1's first part: the forbidden-edge passes, then the search proper.
+inline void restoreBonds(Built& built, std::vector<RestoreAtom>& at) {
+  using namespace restore_detail;
+  Network& net = built.net;
+  auto& pVA = built.pVA;
+  auto& pTCG = built.pTCG;
+  auto& nGroup = built.nGroup;
+  std::vector<int> carbon;
+  for (int k : {TCG::Plus_C0, TCG::Minus_C0}) {
+    const int g = nGroup[k];
+    if (g >= 0) carbon.push_back(pTCG[g].forwardEdge);
+  }
+  const std::vector<int> carbonEdges = forbidEdges(net, carbon, EDGE_FORBIDDEN_TEMP);
+  for (int ring : {6, 8}) {
+    std::vector<int> list;
+    for (size_t i = 0; i < at.size(); ++i) {
+      const RestoreAtom& a = at[i];
+      if (a.valence == 2 && !a.numH && !a.endpoint && pVA[i].cNumValenceElectrons == 5 &&
+          pVA[i].cPeriodicRowNumber == 1 && pVA[i].nCPlusGroupEdge > 0 && pVA[i].cnListIndex > 0 &&
+          CN_LIST()[pVA[i].cnListIndex - 1].bits == CN_BITS_MNP && pVA[i].cMinRingSize && pVA[i].cMinRingSize <= ring)
+        list.push_back(pVA[i].nCPlusGroupEdge - 1);
+    }
+    const std::vector<int> nplus = forbidEdges(net, list, EDGE_FORBIDDEN_TEMP);
+    if (!nplus.empty()) {
+      runBnsRestoreOnce(net);
+      unforbid(net, nplus, EDGE_FORBIDDEN_TEMP);
+    }
+  }
+  if (!carbonEdges.empty()) {
+    runBnsRestoreOnce(net);
+    unforbid(net, carbonEdges, EDGE_FORBIDDEN_TEMP);
+  }
+  runBnsRestoreOnce(net);
+}
+
+// CopyBnsToAtom: bond orders, charges and the mobile groups' H and (-) onto the atoms.
+inline void copyBnsToAtom(Built& built, std::vector<RestoreAtom>& at, bool allowZeroBondOrder = true) {
+  Network& net = built.net;
+  auto& pVA = built.pVA;
+  auto& pTCG = built.pTCG;
+  const int n = (int)at.size();
+  for (int i = 0; i < n; i += 1) {
+    const BnsVertex& pv = net.vertices[i];
+    int cbv = 0;
+    for (int j = 0; j < at[i].valence; j += 1) {
+      int order = net.edges[pv.edges[j]].flow + 1;
+      if (!allowZeroBondOrder && !order) order = 1;
+      cbv += order;
+      at[i].bondType[j] = order;
+    }
+    at[i].chemBondsValence = cbv;
+    at[i].charge = pVA[i].cInitCharge;
+    if (pVA[i].nCMinusGroupEdge) at[i].charge -= net.edges[pVA[i].nCMinusGroupEdge - 1].flow;
+    if (pVA[i].nCPlusGroupEdge) {
+      const BnsEdge& e = net.edges[pVA[i].nCPlusGroupEdge - 1];
+      at[i].charge += e.cap - e.flow;
+    }
+    if (pv.cap > pv.flow) at[i].radical = 1 + (pv.cap - pv.flow);
+  }
+  for (int i = 0; i < built.numTGroups; i += 1) {
+    const TCGroup& g = pTCG[i];
+    int numH = g.tgNumH;
+    int numMinus = g.tgNumMinus;
+    const BnsVertex& pv = net.vertices[g.vertex];
+    // tg_RestoreFlags (TGRF_MINUS_FIRST = 1) and tg_set_Minus are set only by FixMobileHRestoredStructure
+    // (inchi-fixmobh.js); without them the edges are read backwards and no endpoint is chosen for a (-)
+    const int minusFirst = g.restoreFlags & 1;
+    int vMinus = -2;
+    if (g.setMinus > 0 && numMinus > 0) {
+      vMinus = g.setMinus - 1;
+      numMinus -= 1;
+    }
+    const int m = (int)pv.edges.size();
+    for (int jj = 0; jj < m; jj += 1) {
+      const int j = minusFirst ? jj : m - 1 - jj;
+      const BnsEdge& e = net.edges[pv.edges[j]];
+      const int v1 = e.n1;
+      int add = e.flow;
+      if (v1 == vMinus) {
+        if (add) { at[v1].charge = -1; add -= 1; } else numMinus += 1;
+        vMinus = -2;
+      }
+      if (add > 0) {
+        if (numMinus && !at[v1].charge && at[v1].valence == at[v1].chemBondsValence) {
+          at[v1].charge -= 1;
+          add -= 1;
+          numMinus -= 1;
+        }
+        if (add > 0) { at[v1].numH += add; numH -= add; }
+      }
+      at[v1].endpoint = i + 1;
+    }
+    (void)numH;
+  }
+}
+
+}  // namespace lf::chem::inchi
+/* ===================================================================== */
+/*          inchi-rdkit.js: what RDKit's MolFromInchi does (cleanUp)       */
+/* ===================================================================== */
+// What RDKit's MolFromInchi does to the InChI library's restored structure before anyone sees it
+// (External/INCHI-API/inchi.cpp, RDKit 2026.03.6): InchiToMol's cleanUp and the _Valence*CleanUp* rules it
+// dispatches to, with findAlternatingBonds and SubstructMatch over a query of at most seven atoms re-derived. The S, Cl
+// and Br rules are not ported: a structure that would reach one throws, rather than come back unchanged.
+
+namespace lf::chem::inchi {
+namespace rdkit_detail {
+
+constexpr int SINGLE = 1;
+constexpr int DOUBLE = 2;
+constexpr int TRIPLE = 3;
+constexpr int UNSPECIFIED = 0;
+constexpr int NO_BOND = -1;   // JS: lastBond === null
+
+struct Ctx {
+  Mol& mol;
+  std::vector<std::vector<int>> atomBonds;
+  int other(int k, int i) const { return mol.bonds[k].a == i ? mol.bonds[k].b : mol.bonds[k].a; }
+};
+
+// JS `ctx.mol.bonds[k]` where k may be undefined (an index nothing found): a TypeError there
+inline MolBond& bondAt(Ctx& ctx, int k) {
+  if (k < 0 || k >= (int)ctx.mol.bonds.size()) throw std::runtime_error("inchi-rdkit: no such bond");
+  return ctx.mol.bonds[k];
+}
+inline int lastOf(const std::vector<int>& path) { return path.empty() ? -1 : path.back(); }
+
+// findAlternatingBonds: depth first from `current` through bonds alternating nextType, then the other of
+// SINGLE/DOUBLE, to an atom of element `z` and charge `charge` reached by `endType`, at most `maxLen` bonds. Returns
+// the target and fills `path` (a stack, as RDKit pushes it: the bond into the target first, the bond out of the start
+// last).
+inline int findAlternatingBonds(Ctx& ctx, int current, int z, int charge, int nextType, int endType, int len,
+                                int maxLen, int lastBond, std::vector<int>& path, std::set<int>& visited) {
+  Mol& mol = ctx.mol;
+  if (lastBond == NO_BOND) {
+    visited.clear();
+    path.clear();
+  }
+  visited.insert(current);
+  if (lastBond != NO_BOND && mol.atoms[current].z == z && mol.bonds[lastBond].type == endType &&
+      mol.atoms[current].charge == charge) {
+    if (path.size() == 0 || (int)path.size() > len) {
+      path.clear();
+      path.push_back(lastBond);
+      return current;
+    }
+    return -1;
+  }
+  if (maxLen <= len) return -1;
+  int target = -1;
+  for (int k : ctx.atomBonds[current]) {
+    const int nb = ctx.other(k, current);
+    if (visited.count(nb)) continue;
+    const int type = mol.bonds[k].type;
+    if (type == nextType) {
+      const int following = nextType == SINGLE ? DOUBLE : SINGLE;
+      const int t = findAlternatingBonds(ctx, nb, z, charge, following, endType, len + 1, maxLen, k, path, visited);
+      if (t >= 0) target = t;
+    } else if (endType != SINGLE && endType != DOUBLE && type == endType) {
+      const int t = findAlternatingBonds(ctx, nb, z, charge, UNSPECIFIED, endType, len + 1, 0, k, path, visited);
+      if (t >= 0) target = t;
+    }
+  }
+  if (target >= 0) {
+    if (lastBond != NO_BOND) path.push_back(lastBond);
+    return target;
+  }
+  return -1;
+}
+
+// Flip every bond of a path between SINGLE and DOUBLE (RDKit pops its stack: top first).
+inline void flipPath(Ctx& ctx, const std::vector<int>& path) {
+  for (int s = (int)path.size() - 1; s >= 0; s -= 1) {
+    MolBond& b = ctx.mol.bonds[path[s]];
+    b.type = b.type == DOUBLE ? SINGLE : DOUBLE;
+  }
+}
+inline int bondBetween(Ctx& ctx, int x, int y) {
+  for (int k : ctx.atomBonds[x])
+    if (ctx.other(k, x) == y) return k;
+  return -1;   // JS: undefined
+}
+
+struct Query { std::vector<int> atoms; std::vector<std::array<int, 3>> bonds; };
+
+// SubstructMatch(mol, query) with RDKit's defaults (uniquify): the distinct atom sets, each as the first mapping
+// found. A query atom matches on atomic number alone, a query bond of UNSPECIFIED type matches any bond.
+inline std::vector<std::vector<int>> substructMatches(Ctx& ctx, const Query& query) {
+  Mol& mol = ctx.mol;
+  const int qn = (int)query.atoms.size();
+  std::vector<std::vector<std::pair<int, int>>> qAdj(qn);
+  for (const auto& qb : query.bonds) {
+    qAdj[qb[0]].push_back({qb[1], qb[2]});
+    qAdj[qb[1]].push_back({qb[0], qb[2]});
+  }
+  std::set<std::vector<int>> seen;
+  std::vector<std::vector<int>> out;
+  std::vector<int> map(qn, -1);
+  std::set<int> used;
+  auto bondOk = [&](int x, int y, int type) {
+    const int k = bondBetween(ctx, x, y);
+    if (k < 0) return false;
+    return type == UNSPECIFIED || mol.bonds[k].type == type;
+  };
+  std::function<void(int)> extend = [&](int qi) {
+    if (qi == qn) {
+      std::vector<int> key = map;
+      std::sort(key.begin(), key.end());
+      if (!seen.count(key)) {
+        seen.insert(key);
+        out.push_back(map);
+      }
+      return;
+    }
+    for (int t = 0; t < (int)mol.atoms.size(); t += 1) {
+      if (used.count(t) || mol.atoms[t].z != query.atoms[qi]) continue;
+      bool ok = true;
+      for (const auto& [qj, type] : qAdj[qi]) {
+        if (qj < qi && !bondOk(map[qj], t, type)) {
+          ok = false;
+          break;
+        }
+      }
+      if (!ok) continue;
+      map[qi] = t;
+      used.insert(t);
+      extend(qi + 1);
+      used.erase(t);
+      map[qi] = -1;
+    }
+  };
+  extend(0);
+  return out;
+}
+
+inline void setBond(Ctx& ctx, int x, int y, int t) { bondAt(ctx, bondBetween(ctx, x, y)).type = t; }
+
+inline bool valence4NCleanUp1(Ctx& ctx, int i) {
+  MolAtom& a = ctx.mol.atoms[i];
+  if (a.z != 7 || a.charge != -1) return false;
+  a.z = 50;
+  a.charge = 0;
+  const auto m = substructMatches(
+      ctx, Query{{6, 7, 50, 7, 7}, {{0, 1, SINGLE}, {1, 2, DOUBLE}, {2, 3, DOUBLE}, {3, 4, SINGLE}, {4, 0, DOUBLE}}});
+  if (m.size() != 1) {
+    a.z = 7;
+    a.charge = -1;
+    return false;
+  }
+  const int q0 = m[0][0], q1 = m[0][1], q2 = m[0][2], q3 = m[0][3], q4 = m[0][4];
+  setBond(ctx, q0, q1, DOUBLE);
+  setBond(ctx, q1, q2, SINGLE);
+  setBond(ctx, q2, q3, SINGLE);
+  setBond(ctx, q3, q4, DOUBLE);
+  setBond(ctx, q4, q0, SINGLE);
+  a.z = 7;
+  a.charge = -1;
+  return true;
+}
+
+inline bool valence4NCleanUp2(Ctx& ctx, int i) {
+  std::vector<int> path;
+  std::set<int> visited;
+  const int t = findAlternatingBonds(ctx, i, 7, 0, DOUBLE, DOUBLE, 0, 1, NO_BOND, path, visited);
+  if (t < 0) return false;
+  bondAt(ctx, lastOf(path)).type = SINGLE;
+  ctx.mol.atoms[i].charge = 0;
+  ctx.mol.atoms[t].charge = -1;
+  return true;
+}
+
+inline bool isN5(Ctx& ctx, int i) {
+  const MolAtom& a = ctx.mol.atoms[i];
+  int v = 0;
+  for (int k : ctx.atomBonds[i]) v += ctx.mol.bonds[k].type;
+  v += a.hs;
+  return a.z == 7 && a.charge == 0 && v == 5;
+}
+
+inline bool valence5NCleanUp6(Ctx& ctx, int i) {
+  if (!isN5(ctx, i)) return false;
+  MolAtom& a = ctx.mol.atoms[i];
+  a.z = 50;
+  const auto m = substructMatches(ctx, Query{{6, 6, 50, 6, 6, 7, 6},
+                                             {{0, 1, SINGLE}, {1, 2, DOUBLE}, {2, 3, DOUBLE}, {3, 4, UNSPECIFIED},
+                                              {4, 5, SINGLE}, {5, 0, DOUBLE}, {2, 6, SINGLE}}});
+  if (m.size() != 1) {
+    a.z = 7;
+    return false;
+  }
+  const auto& q = m[0];
+  setBond(ctx, q[0], q[1], DOUBLE);
+  setBond(ctx, q[1], q[2], SINGLE);
+  setBond(ctx, q[4], q[5], DOUBLE);
+  setBond(ctx, q[5], q[0], SINGLE);
+  a.z = 7;
+  a.charge = 1;
+  return true;
+}
+
+inline bool valence5NCleanUp7(Ctx& ctx, int i) {
+  std::vector<int> path;
+  std::set<int> visited;
+  const int target = findAlternatingBonds(ctx, i, 8, 0, DOUBLE, DOUBLE, 0, 5, NO_BOND, path, visited);
+  if (target < 0) return false;
+  if (!isN5(ctx, i)) return false;
+  MolAtom& a = ctx.mol.atoms[i];
+  a.z = 50;
+  const auto m = substructMatches(ctx, Query{{6, 6, 50, 7, 6, 8, 6},
+                                             {{0, 1, UNSPECIFIED}, {1, 2, DOUBLE}, {2, 3, DOUBLE}, {3, 4, SINGLE},
+                                              {4, 5, SINGLE}, {5, 0, SINGLE}, {2, 6, SINGLE}}});
+  if (m.size() != 1) {
+    a.z = 7;
+    return false;
+  }
+  const auto& q = m[0];
+  setBond(ctx, q[1], q[2], SINGLE);
+  flipPath(ctx, path);
+  ctx.mol.atoms[target].charge = -1;
+  a.z = 7;
+  return true;
+}
+
+inline bool valence5NCleanUp8(Ctx& ctx, int i) {
+  if (!isN5(ctx, i)) return false;
+  MolAtom& a = ctx.mol.atoms[i];
+  a.z = 50;
+  const auto m = substructMatches(
+      ctx, Query{{6, 7, 6, 7, 7, 50},
+                 {{0, 1, SINGLE}, {1, 2, DOUBLE}, {2, 3, SINGLE}, {3, 4, DOUBLE}, {4, 0, SINGLE}, {5, 0, DOUBLE}}});
+  if (m.size() != 1) {
+    a.z = 7;
+    return false;
+  }
+  const auto& q = m[0];
+  setBond(ctx, q[1], q[2], SINGLE);
+  setBond(ctx, q[2], q[3], DOUBLE);
+  setBond(ctx, q[3], q[4], SINGLE);
+  setBond(ctx, q[4], q[0], DOUBLE);
+  setBond(ctx, q[5], q[0], SINGLE);
+  ctx.mol.atoms[q[1]].charge = -1;
+  a.z = 7;
+  a.charge = 1;
+  return true;
+}
+
+inline bool valence5NCleanUp9(Ctx& ctx, int i) {
+  if (!isN5(ctx, i)) return false;
+  MolAtom& a = ctx.mol.atoms[i];
+  a.z = 50;
+  const auto m = substructMatches(
+      ctx, Query{{6, 7, 7, 6, 6, 50},
+                 {{0, 1, SINGLE}, {1, 2, DOUBLE}, {2, 3, SINGLE}, {3, 4, DOUBLE}, {4, 0, SINGLE}, {5, 0, DOUBLE}}});
+  if (m.size() != 1) {
+    a.z = 7;
+    return false;
+  }
+  const auto& q = m[0];
+  setBond(ctx, q[0], q[1], DOUBLE);
+  setBond(ctx, q[1], q[2], SINGLE);
+  setBond(ctx, q[5], q[0], SINGLE);
+  ctx.mol.atoms[q[2]].charge = -1;
+  a.z = 7;
+  a.charge = 1;
+  return true;
+}
+
+inline bool valence5NCleanUpA(Ctx& ctx, int i) {
+  if (!isN5(ctx, i)) return false;
+  const auto matches = substructMatches(ctx, Query{{7, 7}, {{0, 1, DOUBLE}}});
+  if (matches.empty()) return false;
+  bool hasBest = false;   // JS: best === null
+  std::vector<int> best;
+  for (const auto& mm : matches) {
+    const int m0 = mm[0], m1 = mm[1];
+    if (m0 == i || m1 == i) continue;
+    ctx.mol.atoms[m0].z = 50;
+    ctx.mol.atoms[m1].z = 50;
+    std::vector<int> path;
+    std::set<int> visited;
+    const int t = findAlternatingBonds(ctx, i, 50, 0, DOUBLE, DOUBLE, 0, 9, NO_BOND, path, visited);
+    if (t >= 0 && (!hasBest || path.size() < best.size())) {
+      best = path;
+      hasBest = true;
+    }
+    ctx.mol.atoms[m0].z = 7;
+    ctx.mol.atoms[m1].z = 7;
+  }
+  if (hasBest && !best.empty()) {
+    flipPath(ctx, best);
+    ctx.mol.atoms[i].charge = 1;
+    return true;
+  }
+  return false;
+}
+
+inline bool valence5NCleanUp1(Ctx& ctx, int i) {
+  std::vector<int> path;
+  std::set<int> visited;
+  const int t = findAlternatingBonds(ctx, i, 7, 1, DOUBLE, DOUBLE, 0, 5, NO_BOND, path, visited);
+  if (t < 0) return false;
+  ctx.mol.atoms[t].charge = 0;
+  flipPath(ctx, path);
+  ctx.mol.atoms[i].charge = 1;
+  return true;
+}
+
+inline bool valence5NCleanUp2(Ctx& ctx, int i) {
+  std::vector<int> path;
+  std::set<int> visited;
+  const int t = findAlternatingBonds(ctx, i, 7, -1, TRIPLE, SINGLE, 0, 2, NO_BOND, path, visited);
+  if (t < 0) return false;
+  const int top = lastOf(path);
+  MolBond& bond = bondAt(ctx, top);
+  bond.type = SINGLE;
+  ctx.mol.atoms[bond.a == i ? bond.b : bond.a].charge = -1;
+  if (!path.empty()) path.pop_back();
+  bondAt(ctx, lastOf(path)).type = DOUBLE;
+  ctx.mol.atoms[t].charge = 0;
+  return true;
+}
+
+inline bool valence5NCleanUp3(Ctx& ctx, int i) {
+  std::vector<int> path;
+  std::set<int> visited;
+  const int t = findAlternatingBonds(ctx, i, 7, 0, DOUBLE, DOUBLE, 0, 1, NO_BOND, path, visited);
+  if (t < 0) return false;
+  std::vector<int> path2;
+  std::set<int> visited2;
+  const int t2 = findAlternatingBonds(ctx, i, 8, 0, DOUBLE, DOUBLE, 0, 1, NO_BOND, path2, visited2);
+  if (t2 < 0) {
+    ctx.mol.atoms[t].charge = -1;
+    bondAt(ctx, lastOf(path)).type = SINGLE;
+    ctx.mol.atoms[i].charge = 1;
+  }
+  return true;
+}
+
+inline bool valence5NCleanUp4(Ctx& ctx, int i) {
+  std::vector<std::pair<int, int>> found;
+  for (int k : ctx.atomBonds[i]) {
+    const int nb = ctx.other(k, i);
+    if (ctx.mol.atoms[nb].z == 14 && ctx.mol.atoms[nb].charge == -1 && ctx.mol.bonds[k].type == DOUBLE) {
+      if (found.size() >= 2) return false;
+      found.push_back({nb, k});
+    }
+  }
+  if (found.size() != 2) return false;
+  for (const auto& [nb, k] : found) {
+    ctx.mol.atoms[nb].charge = 0;
+    ctx.mol.bonds[k].type = SINGLE;
+  }
+  return true;
+}
+
+inline bool valence5NCleanUp5(Ctx& ctx, int i, int z) {
+  std::set<int> visited;
+  std::vector<int> pathU, pathC;
+  const int unchargedO = findAlternatingBonds(ctx, i, z, 0, DOUBLE, DOUBLE, 0, 7, NO_BOND, pathU, visited);
+  const int chargedO = findAlternatingBonds(ctx, i, z, 1, DOUBLE, DOUBLE, 0, 7, NO_BOND, pathC, visited);
+  if (unchargedO < 0 && chargedO < 0) return false;
+  const std::vector<int>& path = unchargedO < 0 ? pathC : pathU;
+  if (unchargedO >= 0 && chargedO >= 0) {
+    ctx.mol.atoms[chargedO].charge = 0;
+    ctx.mol.atoms[chargedO].hs = 0;
+  }
+  ctx.mol.atoms[i].charge = 1;
+  flipPath(ctx, path);
+  if (unchargedO >= 0 && chargedO >= 0) ctx.mol.atoms[unchargedO].hs = 1;
+  else if (unchargedO >= 0) ctx.mol.atoms[unchargedO].charge = -1;
+  else ctx.mol.atoms[chargedO].charge = 0;
+  return true;
+}
+
+inline bool valence5NCleanUpB(Ctx& ctx, int i) {
+  std::vector<int> path;
+  std::set<int> visited;
+  const int t = findAlternatingBonds(ctx, i, 6, 0, DOUBLE, DOUBLE, 0, 1, NO_BOND, path, visited);
+  if (t < 0) return false;
+  ctx.mol.atoms[t].charge = -1;
+  bondAt(ctx, lastOf(path)).type = SINGLE;
+  ctx.mol.atoms[i].charge = 1;
+  return true;
+}
+
+}  // namespace rdkit_detail
+
+// mol = {atoms: [{z, charge, hs, radical}], bonds: [{a, b, type}]}; the bonds in RDKit's order. Rewritten in place.
+inline void inchiCleanUp(Mol& mol) {
+  using namespace rdkit_detail;
+  const int n = (int)mol.atoms.size();
+  Ctx ctx{mol, std::vector<std::vector<int>>(n)};
+  for (size_t k = 0; k < mol.bonds.size(); ++k) {
+    ctx.atomBonds[mol.bonds[k].a].push_back((int)k);
+    ctx.atomBonds[mol.bonds[k].b].push_back((int)k);
+  }
+  auto valence = [&](int i) {
+    int s = 0;
+    for (int k : ctx.atomBonds[i]) s += mol.bonds[k].type;
+    return s + mol.atoms[i].hs;
+  };
+  for (int i = 0; i < n; i += 1) {
+    MolAtom& atom = mol.atoms[i];
+    switch (atom.z) {
+      case 7: {
+        if (valence(i) == 4) {
+          if (valence4NCleanUp1(ctx, i)) continue;
+          if (atom.charge == -1 && valence4NCleanUp2(ctx, i)) continue;
+          continue;
+        }
+        if (atom.charge) continue;
+        if (valence(i) == 5) {
+          (void)(valence5NCleanUp6(ctx, i) || valence5NCleanUp7(ctx, i) || valence5NCleanUp8(ctx, i) ||
+                 valence5NCleanUp9(ctx, i) || valence5NCleanUpA(ctx, i) || valence5NCleanUp1(ctx, i) ||
+                 valence5NCleanUp2(ctx, i) || valence5NCleanUp3(ctx, i) || valence5NCleanUp4(ctx, i) ||
+                 valence5NCleanUp5(ctx, i, 8) || valence5NCleanUp5(ctx, i, 16) || valence5NCleanUp5(ctx, i, 9) ||
+                 valence5NCleanUp5(ctx, i, 17) || valence5NCleanUpB(ctx, i));
+        }
+        break;
+      }
+      case 17: {
+        const int v = valence(i);
+        if (v == 8 || v == 5 || v == 3)
+          throw std::runtime_error("inchi-rdkit: Cl valence " + std::to_string(v) + " clean-up is not ported");
+        break;
+      }
+      case 16: {
+        const int v = valence(i);
+        if (v == 7 || v == 8)
+          throw std::runtime_error("inchi-rdkit: S valence " + std::to_string(v) + " clean-up is not ported");
+        break;
+      }
+      case 35: {
+        if (valence(i) == 3 && atom.charge == 0 && ctx.atomBonds[i].size() == 1 &&
+            mol.atoms[ctx.other(ctx.atomBonds[i][0], i)].z == 34) {
+          mol.bonds[ctx.atomBonds[i][0]].type = SINGLE;
+        }
+        break;
+      }
+      default:
+        break;
+    }
+  }
+}
+
+}  // namespace lf::chem::inchi
+// ---------------------------------------------------------------- inchi-order.js
+namespace lf::chem::inchi {
+
+// the result of fixMobileHRestored (inchi-fixmobh.js): {at2, byRevrs}
+struct FixedComponent { std::vector<RestoreAtom> at2; int byRevrs = 0; };
+
+// The two steps of restoreParsed that re-InChIfy through inchi-norm.js and are not ported yet. Each has the JS
+// function's arguments and result: fixMobileHRestored(comp, at, built) -> {at2, byRevrs} (the JS also passes
+// stereoMarks(comp).sbParity, which a port computes from comp), and restoreProtons(parsed, restored, byRevrs) -> the
+// number of bare protons, rewriting `restored` in place. The defaults refuse.
+struct RestoreHooks {
+  std::function<FixedComponent(const ParsedComponent&, std::vector<RestoreAtom>&, Built&)> fixMobileHRestored =
+      [](const ParsedComponent&, std::vector<RestoreAtom>&, Built&) -> FixedComponent {
+    throw std::runtime_error("inchi-order: fixMobileHRestored is not ported (inchi-fixmobh.js needs inchi-norm.js)");
+  };
+  std::function<int(const Parsed&, std::vector<std::vector<RestoreAtom>>&, std::vector<int>&)> restoreProtons =
+      [](const Parsed&, std::vector<std::vector<RestoreAtom>>&, std::vector<int>&) -> int {
+    throw std::runtime_error("inchi-order: restoreProtons is not ported (inchi-protons.js needs inchi-norm.js)");
+  };
+};
+
+// The same from parseInchi's structure.
+inline Mol restoreParsed(const Parsed& parsed, const RestoreHooks& hooks = RestoreHooks()) {
+  if (parsed.layers.count('i')) throw std::runtime_error("inchi-order: an isotopic layer (/i) is not ported");
+  // every component restored first: the /p layer's protons are placed after, across all of them
+  // (AddProtonAndIsoHBalanceToMobHStruct)
+  std::vector<std::vector<RestoreAtom>> restored;
+  std::vector<int> byRevrs;
+  auto lone = [](int z, int numH, int charge) {
+    RestoreAtom a;
+    a.z = z;
+    a.valence = 0;
+    a.neighbor.clear();
+    a.bondType.clear();
+    a.chemBondsValence = 0;
+    a.numH = numH;
+    a.endpoint = 0;
+    a.charge = charge;
+    a.radical = 0;
+    return a;
+  };
+  for (const ParsedComponent& comp : parsed.components) {
+    const int n = (int)comp.atoms.size();
+    if (n == 0) {
+      // a component of hydrogens only (H2, a hydride): InChI's connection table holds ONE hydrogen atom, carrying
+      // the rest as its hydrogens
+      if (comp.hydrogens < 1) throw std::runtime_error("inchi-order: an empty component");
+      restored.push_back({lone(1, comp.hydrogens - 1, comp.charge)});
+      byRevrs.push_back(0);
+      continue;
+    }
+    if (n == 1) {
+      restored.push_back({lone(elementNumber(comp.atoms[0]), comp.fixedH[0], comp.charge)});
+      byRevrs.push_back(0);
+      continue;
+    }
+    std::vector<RestoreAtom> at = atomsFromComponent(comp);
+    Built built = buildRestoreNetwork(at, comp.groups, comp.charge);
+    restoreBonds(built, at);
+    // NormalizeAndCompare: the restored component re-InChIfied and compared (the seam)
+    FixedComponent fixed = hooks.fixMobileHRestored(comp, at, built);
+    // a component's charge the network could not place (it is left as a radical) is what MoveRadToAtomsAddCharges
+    // moves onto atoms: not ported
+    int placed = 0;
+    for (const auto& a : fixed.at2) placed += a.charge;
+    if (placed != comp.charge - fixed.byRevrs) {
+      throw std::runtime_error(
+          "inchi-order: a charge the restoration leaves as a radical (MoveRadToAtomsAddCharges) is not ported");
+    }
+    restored.push_back(fixed.at2);
+    byRevrs.push_back(fixed.byRevrs);
+  }
+  const int bareProtons = hooks.restoreProtons(parsed, restored, byRevrs);   // the seam
+  Mol mol;
+  std::vector<MolAtom>& atoms = mol.atoms;
+  std::vector<MolBond>& bonds = mol.bonds;
+  std::vector<int> pendingH;
+  for (size_t c = 0; c < parsed.components.size(); ++c) {
+    const ParsedComponent& comp = parsed.components[c];
+    std::vector<RestoreAtom>& out = restored[c];
+    const int offset = (int)atoms.size();
+    const int n = (int)out.size();
+    for (int i = 0; i < n; i += 1) atoms.push_back(MolAtom{out[i].z, out[i].charge, out[i].numH, out[i].radical});
+    if (n == 1) continue;
+    for (int i = 0; i < n; i += 1) {
+      for (size_t k = 0; k < out[i].neighbor.size(); ++k) {
+        const int j = out[i].neighbor[k];
+        if (j > i) bonds.push_back(MolBond{offset + i, offset + j, out[i].bondType[k]});
+      }
+    }
+    // A STEREO DOUBLE BOND'S END WITH NO OTHER HEAVY NEIGHBOUR (=N-H) is given its hydrogen as an atom, which
+    // RDKit's removeHs keeps because it is the only thing that says which side is which
+    for (const auto& sb : comp.stereoBonds) {
+      if (sb.parity != "+" && sb.parity != "-") continue;
+      const int pairs[2][2] = {{sb.a, sb.b}, {sb.b, sb.a}};
+      for (const auto& pr : pairs) {
+        const int end = pr[0], partner = pr[1];
+        bool other = false;
+        for (int x : out[end].neighbor)
+          if (x != partner) other = true;
+        if (other || !atoms[offset + end].hs) continue;
+        pendingH.push_back(offset + end);
+      }
+    }
+  }
+  // MakeProtonComponent: an InChI of bare protons (InChI=1S/p+1) restores as H+ atoms
+  for (int i = 0; i < bareProtons; i += 1) atoms.push_back(MolAtom{1, 1, 0, 0});
+  std::stable_sort(pendingH.begin(), pendingH.end());
+  for (int end : pendingH) {
+    atoms[end].hs -= 1;
+    atoms.push_back(MolAtom{1, 0, 0, 0});
+    bonds.push_back(MolBond{end, (int)atoms.size() - 1, 1});
+  }
+  if (!pendingH.empty())
+    std::stable_sort(bonds.begin(), bonds.end(), [](const MolBond& x, const MolBond& y) {
+      return x.a != y.a ? x.a < y.a : x.b < y.b;
+    });
+  return mol;
+}
+
+// The InChI library's GetStructFromINCHI for a standard InChI: atoms in canonical order, component after component,
+// with bond orders, hydrogens and charges restored, the bonds as RDKit's InchiToMol adds them.
+inline Mol restoreInchi(const std::string& inchi, const RestoreHooks& hooks = RestoreHooks()) {
+  return restoreParsed(parseInchi(inchi), hooks);
+}
+
+// ---- stereo marks
+
+struct StereoCentreMark { int atom = 0; bool plus = false; };
+struct DoubleMark { int a = 0, b = 0; bool cis = false, any = false; };
+struct StereoMarks { std::vector<StereoCentreMark> centres; std::vector<DoubleMark> doubles; };
+
+// The InChI's stereo as RDKit's tags and double-bond marks on the restored molecule (stereoOfParsed).
+inline StereoMarks stereoOfParsed(const Parsed& parsed) {
+  StereoMarks out;
+  int offset = 0;
+  for (const auto& comp : parsed.components) {
+    for (const auto& c : comp.stereoCentres) {
+      if (c.parity != "+" && c.parity != "-") continue;
+      bool plus = c.parity == "+";
+      if (comp.inverted) plus = !plus;
+      out.centres.push_back(StereoCentreMark{offset + c.atom, plus});
+    }
+    for (const auto& b : comp.stereoBonds) {
+      if (b.parity == "?") {
+        out.doubles.push_back(DoubleMark{offset + b.a, offset + b.b, false, true});
+        continue;
+      }
+      if (b.parity != "+" && b.parity != "-") continue;
+      out.doubles.push_back(DoubleMark{offset + b.a, offset + b.b, b.parity == "-", false});
+    }
+    offset += (int)comp.atoms.size();
+  }
+  return out;
+}
+inline StereoMarks stereoOfInchi(const std::string& inchi) { return stereoOfParsed(parseInchi(inchi)); }
+
+namespace order_detail {
+
+inline int indexOf(const std::vector<int>& v, int x) {
+  for (size_t i = 0; i < v.size(); ++i)
+    if (v[i] == x) return (int)i;
+  return -1;
+}
+
+inline int permutationParity(const std::vector<int>& from, const std::vector<int>& to) {
+  std::vector<int> p;
+  for (int x : to) p.push_back(indexOf(from, x));
+  int parity = 0;
+  std::vector<bool> seen(p.size(), false);
+  for (size_t i = 0; i < p.size(); i += 1) {
+    if (seen[i]) continue;
+    int len = 0;
+    for (int j = (int)i; !seen[j]; j = p[j]) {
+      seen[j] = true;
+      len += 1;
+    }
+    parity ^= (len - 1) & 1;
+  }
+  return parity;
+}
+
+// Bond directions ('/' '\\' relative to each bond's first atom) that make every stereo double bond cis or trans in
+// its higher-numbered neighbours, the way a SMILES writes them; RDKit's legacy perception then labels the bond E or Z
+// by CIP, as it does after InchiToMol's assignBondDirs.
+inline void setDirections(Graph& graph, const std::vector<DoubleMark>& doubles) {
+  auto key = [](int x, int y) { return std::make_pair(std::min(x, y), std::max(x, y)); };
+  std::map<std::pair<int, int>, int> bondOf;
+  for (size_t k = 0; k < graph.bonds.size(); ++k) bondOf[key(graph.bonds[k].from, graph.bonds[k].to)] = (int)k;
+  std::vector<std::vector<int>> around(graph.atoms.size());
+  for (const auto& b : graph.bonds) {
+    around[b.from].push_back(b.to);
+    around[b.to].push_back(b.from);
+  }
+  auto flip = [](char d) { return d == '/' ? '\\' : '/'; };
+  auto going = [&](int x, int y) -> char {   // direction of the bond read x -> y, or 0 (JS null)
+    const Bond& b = graph.bonds[bondOf.at(key(x, y))];
+    if (b.direction == 0) return 0;
+    return b.from == x ? b.direction : flip(b.direction);
+  };
+  auto setGoing = [&](int x, int y, char d) {
+    Bond& b = graph.bonds[bondOf.at(key(x, y))];
+    b.direction = b.from == x ? d : flip(d);
+  };
+  for (const auto& d : doubles) {
+    const int a = d.a, b = d.b;
+    const bool cis = d.cis;
+    std::vector<int> sideA, sideB;
+    for (int x : around[a])
+      if (x != b) sideA.push_back(x);
+    for (int x : around[b])
+      if (x != a) sideB.push_back(x);
+    if (sideA.empty() || sideB.empty()) continue;
+    const int la = *std::max_element(sideA.begin(), sideA.end());
+    const int rb = *std::max_element(sideB.begin(), sideB.end());
+    // read each side through a bond that already carries a direction (a conjugated neighbour set it) if there is
+    // one; the other neighbour on a side is trans to the higher-numbered one, so the relation flips
+    int refA = la, refB = rb;
+    for (int x : sideA)
+      if (going(x, a) != 0) {
+        refA = x;
+        break;
+      }
+    for (int x : sideB)
+      if (going(b, x) != 0) {
+        refB = x;
+        break;
+      }
+    const bool want = cis != ((refA != la) != (refB != rb));   // cis between refA and refB
+    const char da = going(refA, a);
+    const char db = going(b, refB);
+    if (da == 0 && db == 0) {
+      setGoing(refA, a, '/');
+      setGoing(b, refB, want ? '\\' : '/');
+    } else if (da != 0 && db == 0) {
+      setGoing(b, refB, want ? flip(da) : da);
+    } else if (da == 0) {
+      setGoing(refA, a, want ? flip(db) : db);
+    } else if ((da == db) == want) {
+      throw std::runtime_error("inchi-order: conflicting double-bond directions");
+    }
+  }
+}
+
+// Each atom's fragment label (smiles.js fragmentsOf): ring perception counts fragments off it.
+inline std::vector<int> fragmentLabels(int n, const std::vector<MolBond>& bonds) {
+  std::vector<int> label(n, -1);
+  std::vector<std::vector<int>> around(n);
+  for (const auto& b : bonds) {
+    around[b.a].push_back(b.b);
+    around[b.b].push_back(b.a);
+  }
+  int next = 0;
+  for (int i = 0; i < n; i += 1) {
+    if (label[i] >= 0) continue;
+    label[i] = next;
+    std::vector<int> stack{i};
+    while (!stack.empty()) {
+      const int u = stack.back();
+      stack.pop_back();
+      for (int w : around[u])
+        if (label[w] < 0) {
+          label[w] = next;
+          stack.push_back(w);
+        }
+    }
+    next += 1;
+  }
+  return label;
+}
+
+inline std::string upperSymbol(int z) {   // ELEMENT_SYMBOLS[z - 1].toUpperCase()
+  const auto& s = lf::elementSymbols();
+  if (z < 1 || z > (int)s.size()) throw std::runtime_error("Cannot read properties of undefined (reading 'toUpperCase')");
+  return s[z - 1];
+}
+
+}  // namespace order_detail
+
+// RDKit tags (CHI_CW 1, CHI_CCW 2) for the centres; neighbour order = RDKit's around each atom.
+inline std::vector<int> tagsFor(const Mol& mol, const std::vector<StereoCentreMark>& centres) {
+  const int n = (int)mol.atoms.size();
+  std::vector<std::vector<int>> around(n);
+  for (const auto& b : mol.bonds) {
+    around[b.a].push_back(b.b);
+    around[b.b].push_back(b.a);
+  }
+  std::vector<int> tags(n, 0);
+  for (const auto& c : centres) {
+    const int atom = c.atom;
+    std::vector<int> ref = around[atom];
+    if (mol.atoms[atom].hs == 1) ref.push_back(-1);   // the implicit H, last in RDKit, lowest in InChI
+    std::vector<int> sorted = ref;
+    std::stable_sort(sorted.begin(), sorted.end());
+    int odd = order_detail::permutationParity(sorted, ref);
+    // InchiToMol: a three-coordinate centre without a hydrogen (S, P, N+) takes one more swap
+    if (around[atom].size() == 3 && mol.atoms[atom].hs == 0) odd ^= 1;
+    const bool cw = c.plus != (odd == 1);
+    tags[atom] = cw ? 1 : 2;
+  }
+  return tags;
+}
+
+// RDKit's molecule after InchiToMol's cleanUp and sanitisation, as a View. Rewrites `mol` (inchiCleanUp), as the JS.
+inline canon::View rdkitMoleculeOf(Mol& mol, const std::vector<int>* tags = nullptr,
+                                   const std::vector<DoubleMark>& doubles = {}) {
+  using namespace order_detail;
+  inchiCleanUp(mol);
+  Graph graph;
+  for (const auto& a : mol.atoms) {
+    Atom x;
+    x.symbol = upperSymbol(a.z);
+    x.element = a.z;
+    x.aromatic = false;
+    x.charge = a.charge;
+    x.isotope = 0;
+    x.hasHydrogens = true;
+    x.hydrogens = a.hs;
+    x.chirality = 0;
+    x.mapClass = 0;
+    x.bracket = true;
+    graph.atoms.push_back(x);
+  }
+  for (const auto& b : mol.bonds) {
+    Bond x;
+    x.from = b.a;
+    x.to = b.b;
+    x.order = b.type;
+    x.direction = 0;
+    x.ring = false;
+    graph.bonds.push_back(x);
+  }
+  graph.writtenNeighbours.assign(mol.atoms.size(), {});
+  graph.components = fragmentLabels((int)mol.atoms.size(), mol.bonds);
+  rdkitCleanUp(graph);
+  std::vector<DoubleMark> directed;
+  for (const auto& d : doubles)
+    if (!d.any) directed.push_back(d);
+  setDirections(graph, directed);
+  canon::View view = canon::rdkitViewOfGraph(graph, tags);
+  // an undefined ('?') double bond: InchiToMol's STEREOANY, which no perception clears
+  for (const auto& d : doubles) {
+    if (!d.any) continue;
+    int k = -1;
+    for (size_t q = 0; q < graph.bonds.size(); ++q) {
+      const Bond& b = graph.bonds[q];
+      if ((b.from == d.a && b.to == d.b) || (b.from == d.b && b.to == d.a)) {
+        k = (int)q;
+        break;
+      }
+    }
+    if (k >= 0) view.m.bonds[view.m.rdOf[k]].stereo = canon::STEREOANY;
+  }
+  return view;
+}
+
+// BioEmu2's names: element + counter, visiting atoms in CanonicalRankAtoms' rank VALUES as indices.
+inline std::vector<std::string> bioemu2Names(const canon::View& view) {
+  const std::vector<int> ranks = canon::rankMolAtoms(view);
+  std::vector<std::string> names(view.m.atoms.size());
+  std::vector<std::string> keys;
+  std::vector<int> counts;
+  for (int idx : ranks) {
+    const std::string el = order_detail::upperSymbol(view.m.atoms[idx].element);
+    auto it = std::find(keys.begin(), keys.end(), el);
+    int count;
+    if (it == keys.end()) {
+      keys.push_back(el);
+      counts.push_back(1);
+      count = 1;
+    } else {
+      count = ++counts[it - keys.begin()];
+    }
+    names[idx] = el + std::to_string(count);
+  }
+  // RemoveAllHs: every hydrogen goes, a kept stereo [H] included
+  std::vector<std::string> out;
+  for (int i = 0; i < view.heavyCount && i < (int)names.size(); ++i)
+    if (view.m.atoms[i].element != 1) out.push_back(names[i]);
+  return out;
+}
+
+namespace order_detail {
+
+inline int jsRound(double x) { return (int)std::floor(x + 0.5); }   // Math.round
+
+// RDKit's assignRadicals, for the case MolToInchi reads: a bracket atom of C N O F Cl Br I whose valence (bond orders
+// + hydrogens) falls short of the default valence of its isoelectronic neutral element carries radicals.
+inline bool hasRadical(const Graph& graph, int i) {
+  const Atom& a = graph.atoms[i];
+  if (!a.bracket) return false;
+  static const std::map<int, int> DEFAULT = {{5, 3}, {6, 4}, {7, 3}, {8, 2}, {9, 1}, {16, 2}, {17, 1}, {35, 1},
+                                             {53, 1}, {15, 3}, {14, 4}};
+  auto it = DEFAULT.find(a.element - a.charge);
+  if (it == DEFAULT.end()) return false;
+  const int dv = it->second;
+  int valence = a.hasHydrogens ? a.hydrogens : 0;
+  for (const auto& b : graph.bonds)
+    if (b.from == i || b.to == i) valence += jsRound(b.order);
+  return valence < dv;
+}
+
+}  // namespace order_detail
+
+// The molecule RDKit's MolToInchi hands the InChI library for a SMILES (inchiInput).
+struct InputAtom { int z = 0, charge = 0, isotope = 0, implicitH = 0, radical = 0; };
+struct InputBond { int a = 0, b = 0, order = 0, begin = 0; };
+struct InchiInput { std::vector<InputAtom> atoms; std::vector<InputBond> bonds; Graph graph; canon::View view; };
+
+namespace order_detail {
+
+// MolToInchi's rCleanUp: RDKit's perchlorate [O-][Cl+3]([O-])([O-])O goes back to OCl(=O)(=O)=O before the library
+// sees it - every O but the one neutral one double-bonded and neutral, the Cl neutral.
+inline void reverseCleanUp(std::vector<InputAtom>& atoms, std::vector<InputBond>& bonds) {
+  for (size_t i = 0; i < atoms.size(); ++i) {
+    InputAtom& cl = atoms[i];
+    if (cl.z != 17 || cl.charge != 3) continue;
+    std::vector<InputBond*> around;
+    for (auto& b : bonds)
+      if (b.a == (int)i || b.b == (int)i) around.push_back(&b);
+    std::vector<int> os;
+    for (auto* b : around) os.push_back(b->a == (int)i ? b->b : b->a);
+    bool allO = os.size() == 4;
+    for (int o : os)
+      if (atoms[o].z != 8) allO = false;
+    if (!allO) continue;
+    std::vector<int> neutral;
+    for (int o : os)
+      if (atoms[o].charge == 0) neutral.push_back(o);
+    if (neutral.size() > 1) continue;
+    if (neutral.empty()) throw std::runtime_error("inchi-order: a perchlorate with no neutral oxygen is not ported");
+    for (size_t k = 0; k < around.size(); ++k) {
+      if (os[k] == neutral[0]) continue;
+      around[k]->order = 2;
+      atoms[os[k]].charge = 0;
+    }
+    cl.charge = 0;
+  }
+}
+
+}  // namespace order_detail
+inline InchiInput inchiInput(const std::string& smiles) {
+  InchiInput in;
+  in.graph = parseSmiles(smiles, true);
+  in.view = canon::rdkitViewOfGraph(in.graph);
+  static const std::set<int> LET_INCHI_COUNT = {6, 7, 8, 9, 17, 35, 53};
+  for (size_t i = 0; i < in.graph.atoms.size(); ++i) {
+    const Atom& a = in.graph.atoms[i];
+    InputAtom x;
+    x.z = a.element;
+    x.charge = a.charge;
+    x.isotope = a.isotope;
+    // RDKit hands over its own count where it sees a radical (a bracket atom short of its valence, `[O]`):
+    // MolToInchi's getNumRadicalElectrons branch
+    x.implicitH = LET_INCHI_COUNT.count(a.element) && !order_detail::hasRadical(in.graph, (int)i)
+                      ? -1 : (a.hasHydrogens ? a.hydrogens : 0);
+    x.radical = 0;
+    in.atoms.push_back(x);
+  }
+  for (int k : rdkitBondOrder(in.graph.bonds)) {
+    const Bond& b = in.graph.bonds[k];
+    const int rdFrom = b.ring && !b.fromOpener ? b.to : b.from;
+    const int rdTo = b.ring && !b.fromOpener ? b.from : b.to;
+    in.bonds.push_back(InputBond{std::min(rdFrom, rdTo), std::max(rdFrom, rdTo), order_detail::jsRound(b.order), rdFrom});
+  }
+  order_detail::reverseCleanUp(in.atoms, in.bonds);
+  return in;
+}
+
+}  // namespace lf::chem::inchi
