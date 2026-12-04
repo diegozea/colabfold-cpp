@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "bioemu2_features.h"
+#include "inchi_order.h"   // (BioEmu2's SMILES ligand: the InChI round trip)
 #include "bioemu2_steering.h"
 #include "entries.h"
 #include "fetch.h"
@@ -59,29 +60,36 @@ inline std::vector<std::string> splitA3mByChains(const std::string& a3m, const s
   return texts;
 }
 
-// smilesTemplates (shared/bioemu2/inputs.js): this port's conformer, atoms named element-and-counter, centred
+// smilesTemplates (shared/bioemu2/inputs.js): BioEmu2's template (af3-any-model's smiles_template) - the molecule
+// RDKit's InChI round trip returns, MolFromInchi(MolToInchi(MolFromSmiles)), in InChI's canonical atom order with its
+// normalised charges and bonds, named as smiles_template names it (inchi_order.h, held to RDKit and to af3-any-model's own
+// template) - on this port's conformer, each round-trip atom at its SMILES atom (`order`), centred. BioEmu2 embeds an
+// unseeded RDKit conformer, a random draw no port reproduces.
 inline bioemu2::Template smilesTemplate(const std::string& smiles) {
   Component c = chem::smilesComponent(smiles, "LIG");
-  static const std::vector<std::string> SYMBOLS = {"H", "HE", "LI", "BE", "B", "C", "N", "O", "F", "NE", "NA", "MG", "AL", "SI", "P", "S",
-    "CL", "AR", "K", "CA", "SC", "TI", "V", "CR", "MN", "FE", "CO", "NI", "CU", "ZN", "GA", "GE", "AS", "SE", "BR", "KR", "RB",
-    "SR", "Y", "ZR", "NB", "MO", "TC", "RU", "RH", "PD", "AG", "CD", "IN", "SN", "SB", "TE", "I"};
+  const chem::inchi::RoundTrip trip = chem::inchi::inchiRoundTrip(smiles);
   bioemu2::Template t;
-  std::map<std::string, int> counts;
-  for (auto& a : c.atoms) {
-    std::string symbol = a.element >= 1 && a.element <= (int)SYMBOLS.size() ? SYMBOLS[a.element - 1] : "X";
-    int k = ++counts[symbol];
-    t.names.push_back(symbol + std::to_string(k));
-    t.element.push_back(a.element);
-    t.charge.push_back(a.charge);
+  t.names = trip.bioemu2.names;
+  t.element = trip.bioemu2.element;
+  t.charge.assign(trip.bioemu2.charge.begin(), trip.bioemu2.charge.end());   // (the template keeps charges as doubles)
+  std::vector<const CompAtom*> placed;
+  for (size_t i = 0, k = 0; i < trip.atoms.size(); ++i) {
+    if (trip.atoms[i].element == 1) continue;
+    const int from = trip.order[i];
+    if (from < 0 || from >= (int)c.atoms.size() || c.atoms[from].element != trip.bioemu2.element[k])
+      throw std::runtime_error("BioEmu2: SMILES " + smiles + ": the InChI round trip's atom " + std::to_string(i) +
+                               " has no matching SMILES atom");
+    placed.push_back(&c.atoms[from]);
+    ++k;
   }
-  double n = (double)c.atoms.size(), mean[3] = {0, 0, 0};
-  for (auto& a : c.atoms) { mean[0] += a.x / n; mean[1] += a.y / n; mean[2] += a.z / n; }
-  for (auto& a : c.atoms) {
-    t.coords.push_back((float)(a.x - mean[0]));
-    t.coords.push_back((float)(a.y - mean[1]));
-    t.coords.push_back((float)(a.z - mean[2]));
+  double n = (double)placed.size(), mean[3] = {0, 0, 0};
+  for (auto* a : placed) { mean[0] += a->x / n; mean[1] += a->y / n; mean[2] += a->z / n; }
+  for (auto* a : placed) {
+    t.coords.push_back((float)(a->x - mean[0]));
+    t.coords.push_back((float)(a->y - mean[1]));
+    t.coords.push_back((float)(a->z - mean[2]));
   }
-  for (auto& b : c.bonds) t.bonds.push_back({b.from, b.to});
+  for (auto& b : trip.bioemu2.bonds) t.bonds.push_back({b.first, b.second});
   return t;
 }
 
