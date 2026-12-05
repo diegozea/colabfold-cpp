@@ -1,18 +1,14 @@
-// Protenix-2's MSA as genuine Protenix builds it (protenix/data/msa/msa_featurizer.py FeatureAssemblyLine and
-// msa_utils.py MSAPairingEngine, its inference config msa_pair_as_unpair True), row for row. The port gave it AlphaFold
-// 3's pool with ColabFold's row pairing; Protenix pairs by SPECIES read from the description - a UniProt entry name or a
-// ColabFold UniRef100 header's taxon (`UniRef100_UPI0022EC9A89_9606/`) - so on CASP17 9yw4 only 573 of its 2,791 paired
-// rows were the port's.
+// Protenix-2's MSA as genuine Protenix builds it (protenix/data/msa/msa_featurizer.py FeatureAssemblyLine, its inference
+// config msa_pair_as_unpair True) - but paired as ColabFold's MMseqs2 pairing aligned the rows, not re-paired by species
+// (MSAPairingEngine reads a UniProt entry name or a ColabFold UniRef100 header's taxon; every model here takes
+// ColabFold's pairs as given, 2026-12-05).
 //
 //   each protein chain: its unpaired MSA is its paired rows then its unpaired ones, deduplicated ignoring insertions
 //     (msa_pair_as_unpair); a chain of 4 residues or fewer reads none. The profile (32 classes, gap its own) and the
 //     deletion mean are over that block
-//   more than one unique protein sequence: the paired MSAs (as given) paired by species - species in more chains
-//     first, at most 600 a species (the fewest any chain has), each count's rows ranked by the float32 sum of the log
-//     row indices (numpy's float32 log and pairwise sum, reproduced), equal ranks in their order; numpy's argsort (an
-//     unstable introsort) on the species, reproduced; the query first;
-//     8,192 at most - then each chain's unpaired rows equal to one of its paired rows dropped, and paired rows all gap
-//     over the chains dropped
+//   more than one unique protein sequence: the paired MSAs row for row, the query first (row-aligned across the protein
+//     chains, refused otherwise), 8,192 at most - then each chain's unpaired rows equal to one of its paired rows
+//     dropped, and paired rows all gap over the chains dropped
 //   crop: paired to 8,192, unpaired to 16,384 less the paired; stacked side by side, row k beside row k; the paired rows
 //     first. A non-protein chain's rows that are all gap in its columns read its query
 // Its codes are mapped to AlphaFold 3's (gap 21; RNA 22-25; both nucleic unknowns 30); the profile likewise.
@@ -30,107 +26,6 @@
 #include "featurise.h"
 
 namespace lf {
-
-// numpy's generic aquicksort (npysort quicksort.cpp; heapsort past its depth limit) over a comparator: the argsort of
-// an object array (the species strings)
-template <class Less>
-inline void pxAheapsort(Less less, std::vector<long>& a, long lo, long n) {
-  auto at = [&](long i) -> long& { return a[lo + i - 1]; };
-  for (long l = n >> 1; l > 0; --l) {
-    long tmp = at(l), i = l, j = l << 1;
-    while (j <= n) {
-      if (j < n && less(at(j), at(j + 1))) ++j;
-      if (less(tmp, at(j))) { at(i) = at(j); i = j; j += j; } else break;
-    }
-    at(i) = tmp;
-  }
-  for (; n > 1;) {
-    long tmp = at(n); at(n) = at(1); --n;
-    long i = 1, j = 2;
-    while (j <= n) {
-      if (j < n && less(at(j), at(j + 1))) ++j;
-      if (less(tmp, at(j))) { at(i) = at(j); i = j; j += j; } else break;
-    }
-    at(i) = tmp;
-  }
-}
-template <class Less>
-inline std::vector<long> pxArgsort(long num, Less less) {
-  std::vector<long> a(num);
-  for (long i = 0; i < num; ++i) a[i] = i;
-  if (num < 2) return a;
-  int cdepth = 0;
-  for (long n = num; n > 1; n >>= 1) ++cdepth;
-  cdepth *= 2;
-  long pl = 0, pr = num - 1;
-  std::vector<long> stack; std::vector<int> depth;
-  for (;;) {
-    if (cdepth < 0) {
-      pxAheapsort(less, a, pl, pr - pl + 1);
-    } else {
-      while (pr - pl > 15) {
-        long pm = pl + ((pr - pl) >> 1);
-        if (less(a[pm], a[pl])) std::swap(a[pm], a[pl]);
-        if (less(a[pr], a[pm])) std::swap(a[pr], a[pm]);
-        if (less(a[pm], a[pl])) std::swap(a[pm], a[pl]);
-        const long vp = a[pm];
-        long pi = pl, pj = pr - 1;
-        std::swap(a[pm], a[pj]);
-        for (;;) {
-          do ++pi; while (less(a[pi], vp));
-          do --pj; while (less(vp, a[pj]));
-          if (pi >= pj) break;
-          std::swap(a[pi], a[pj]);
-        }
-        std::swap(a[pi], a[pr - 1]);
-        if (pi - pl < pr - pi) { stack.push_back(pi + 1); stack.push_back(pr); pr = pi - 1; }
-        else { stack.push_back(pl); stack.push_back(pi - 1); pl = pi + 1; }
-        depth.push_back(--cdepth);
-      }
-      for (long pi = pl + 1; pi <= pr; ++pi) {
-        long vi = a[pi]; long pj = pi;
-        while (pj > pl && less(vi, a[pj - 1])) { a[pj] = a[pj - 1]; --pj; }
-        a[pj] = vi;
-      }
-    }
-    if (stack.empty()) break;
-    pr = stack.back(); stack.pop_back(); pl = stack.back(); stack.pop_back(); cdepth = depth.back(); depth.pop_back();
-  }
-  return a;
-}
-
-// numpy 2.x's float32 log on an x86 CPU with AVX2 + FMA (loops_exponent_log.dispatch.c.src simd_log_FLOAT): the
-// mantissa in [sqrt(1/2), sqrt(2)), a 5/5 rational polynomial by fused multiply-adds, plus the exponent's ln 2 - held
-// bit for bit to numpy over every integer to 70,000 and 200,000 random floats. glibc's logf differs on 461 of the row
-// indices Protenix ranks by, which flips its near-tied rows (positive normal x only)
-inline float npLogf(float x) {
-  uint32_t u; std::memcpy(&u, &x, 4);
-  float e = (float)((int)((u >> 23) & 0xff) - 126);
-  uint32_t m = (u & 0x7fffffu) | (126u << 23); float y; std::memcpy(&y, &m, 4);
-  if (y <= 0.707106781186547524401f) { y = y + y; e = e - 1.0f; }
-  y = y - 1.0f;
-  float num = std::fmaf(2.589979117907922693523e-02f, y, 3.808837741388407920751e-01f);
-  num = std::fmaf(num, y, 1.480000633576506585156e+00f); num = std::fmaf(num, y, 2.112677543073053063722e+00f);
-  num = std::fmaf(num, y, 9.999999999999998702752e-01f); num = std::fmaf(num, y, 0.0f);
-  float den = std::fmaf(5.875095403124574342950e-03f, y, 1.546476374983906719538e-01f);
-  den = std::fmaf(den, y, 9.864942958519418960339e-01f); den = std::fmaf(den, y, 2.453006071784736363091e+00f);
-  den = std::fmaf(den, y, 2.612677543073109236779e+00f); den = std::fmaf(den, y, 1.0f);
-  return std::fmaf(e, 0.693147180559945309417232121458176568f, num / den);
-}
-// numpy's float32 pairwise sum (an axis reduction: a plain loop below 8, eight accumulators to 128, halves past it)
-inline float npPairwiseSum(const float* a, long n) {
-  if (n < 8) { float r = 0.f; for (long i = 0; i < n; ++i) r += a[i]; return r; }
-  if (n <= 128) {
-    float r[8]; for (int j = 0; j < 8; ++j) r[j] = a[j];
-    long i = 8;
-    for (; i < n - (n % 8); i += 8) for (int j = 0; j < 8; ++j) r[j] += a[i + j];
-    float res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-    for (; i < n; ++i) res += a[i];
-    return res;
-  }
-  long n2 = n / 2; n2 -= n2 % 8;
-  return npPairwiseSum(a, n2) + npPairwiseSum(a + n2, n - n2);
-}
 
 struct PxMsa { std::vector<std::string> seqs, descs; };
 
@@ -161,17 +56,6 @@ inline PxMsa pxDedup(const PxMsa& m) {
   }
   return out;
 }
-// MSAPairingEngine.get_species_ids
-inline std::string pxSpecies(std::string d) {
-  static const std::regex uniprot("(?:tr|sp)\\|[A-Z0-9]{6,10}(?:_\\d+)?\\|(?:[A-Z0-9]{1,10}_)([A-Z0-9]{1,5})");
-  static const std::regex uniref("UniRef100_[^_]+_([^_/]+)");
-  size_t a = d.find_first_not_of(" \t\r\n\f\v"), z = d.find_last_not_of(" \t\r\n\f\v");
-  d = a == std::string::npos ? "" : d.substr(a, z - a + 1);
-  std::smatch m;
-  if (std::regex_search(d, m, uniprot, std::regex_constants::match_continuous)) return m[1].str();
-  if (std::regex_search(d, m, uniref, std::regex_constants::match_continuous)) return m[1].str();
-  return "";
-}
 // Protenix's codes (STD_RESIDUES_WITH_GAP: 20 amino acids, UNK 20, RNA A G C U N 21-25, DNA 26-30, gap 31)
 inline int pxCode(char c, const std::string& kind) {
   if (c == '-') return 31;
@@ -186,7 +70,7 @@ inline int pxToAf3(int c) {           // Protenix's class -> AlphaFold 3's (both
   static const int map[32] = {0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20, 22,23,24,25,30, 26,27,28,29,30, 21};
   return c >= 0 && c < 32 ? map[c] : 21;
 }
-struct PxFeat { int rows = 0, cols = 0; std::vector<int> msa, del; std::vector<std::string> species; };
+struct PxFeat { int rows = 0, cols = 0; std::vector<int> msa, del; };
 // RawMsa.featurize (MSACore.sequences_to_array): the columns the query's mapped characters make; anything unmapped an
 // insertion, counted before the next column
 inline PxFeat pxFeaturize(const PxMsa& m, const std::string& kind) {
@@ -202,7 +86,6 @@ inline PxFeat pxFeaturize(const PxMsa& m, const std::string& kind) {
       if (col < f.cols) { f.msa[(size_t)r * f.cols + col] = v; f.del[(size_t)r * f.cols + col] = ins; }
       ++col; ins = 0;
     }
-    f.species.push_back(pxSpecies(m.descs[r]));
   }
   return f;
 }
@@ -219,7 +102,7 @@ inline bool applyProtenixMsa(Batch& b, const std::vector<PxChain>& chains) {
   std::set<std::string> uniqueProteins;
   for (auto& c : chains) if (c.kind == "protein") uniqueProteins.insert(c.sequence);
   const bool needPairing = uniqueProteins.size() > 1;
-  const int MAX = 16384, MAXP = MAX / 2, PER_SPECIES = 600;
+  const int MAX = 16384, MAXP = MAX / 2;
   // 1. each chain's unpaired (paired rows in it) and paired MSAs, featurised; the profile and deletion mean
   std::vector<PxFeat> up(C), pp(C);
   std::vector<std::vector<double>> prof(C); std::vector<std::vector<double>> delMean(C);
@@ -245,59 +128,24 @@ inline bool applyProtenixMsa(Batch& b, const std::vector<PxChain>& chains) {
     for (auto& v : prof[c]) v /= up[c].rows;
     for (auto& v : delMean[c]) v /= up[c].rows;
   }
-  // 2. pairing by species, then the unpaired rows a paired row repeats dropped
+  // 2. the paired rows as ColabFold's MMseqs2 pairing aligned them - row k of every chain one organism - not re-paired
+  // by the species in their headers; then the unpaired rows a paired row repeats dropped
   std::vector<std::vector<int>> pairedRows(C);        // rows of pp[c] the paired block takes (-1: padding)
   for (int c = 0; c < C; ++c) for (int r = 0; r < pp[c].rows; ++r) pairedRows[c].push_back(r);
   if (needPairing) {
-    std::vector<std::map<std::string, std::vector<long>>> speciesRows(C);
-    std::vector<std::string> speciesOrder; std::map<std::string, int> speciesChains, speciesMin;
+    int depth = 0;
+    for (int c = 0; c < C; ++c) if (chains[c].kind == "protein" && pp[c].rows > 1) {
+      if (depth && pp[c].rows != depth)
+        throw std::runtime_error("the protein chains' paired MSAs are " + std::to_string(depth) + " and " +
+                                 std::to_string(pp[c].rows) + " rows deep: a paired block is row-aligned across the "
+                                 "chains (ColabFold's MMseqs2 pairing), each row one organism");
+      depth = pp[c].rows;
+    }
+    const int rows = std::min(std::max(depth, 1), MAXP);
     for (int c = 0; c < C; ++c) {
-      const auto& ids = pp[c].species;
-      if (ids.empty() || (ids.size() == 1 && ids[0].empty())) continue;
-      auto order = pxArgsort((long)ids.size(), [&](long x, long y) { return ids[x] < ids[y]; });
-      std::vector<std::string> uniq;
-      for (long i : order) {
-        if (uniq.empty() || uniq.back() != ids[i]) uniq.push_back(ids[i]);
-        speciesRows[c][ids[i]].push_back(i);
-      }
-      for (auto& s : uniq) {
-        if (!speciesChains.count(s)) speciesOrder.push_back(s);
-        ++speciesChains[s];
-        const int n = (int)speciesRows[c][s].size();
-        speciesMin[s] = std::min(speciesMin.count(s) ? speciesMin[s] : PER_SPECIES, n);
-      }
+      pairedRows[c].assign(rows, -1);
+      for (int r = 0; r < rows; ++r) if (r < pp[c].rows) pairedRows[c][r] = r;
     }
-    std::map<int, std::vector<std::string>, std::greater<int>> byCount;
-    for (auto& s : speciesOrder) if (!s.empty() && speciesChains[s] > 1) byCount[speciesChains[s]].push_back(s);
-    std::vector<std::vector<int>> rows{std::vector<int>(C, 0)};
-    long total = 0;
-    for (auto& [count, all] : byCount) {
-      std::vector<std::vector<int>> block;
-      for (auto& s : all) {
-        const int n = speciesMin[s];
-        for (int k = 0; k < n; ++k) {
-          std::vector<int> row(C, -1);
-          for (int c = 0; c < C; ++c) { auto it = speciesRows[c].find(s); if (it != speciesRows[c].end()) row[c] = (int)it->second[k]; }
-          block.push_back(row);
-        }
-      }
-      std::vector<float> rank(block.size());
-      for (size_t i = 0; i < block.size(); ++i) {
-        std::vector<float> logs;
-        for (int v : block[i]) logs.push_back(npLogf(std::fabs((float)v) + 1e-10f));
-        rank[i] = npPairwiseSum(logs.data(), (long)logs.size());
-      }
-      // (rows of EQUAL rank keep their order: numpy breaks a float32 tie however its SIMD sort lands - x86 AVX2 and
-      // aarch64 disagree in 2,113 of 2,149 places on one tied array - so genuine Protenix has no one answer there)
-      std::vector<long> order(block.size());
-      for (size_t i = 0; i < order.size(); ++i) order[i] = (long)i;
-      std::stable_sort(order.begin(), order.end(), [&](long x, long y) { return rank[x] < rank[y]; });
-      for (long i : order) rows.push_back(block[i]);
-      total += (long)block.size();
-      if (total >= MAXP) break;
-    }
-    if ((int)rows.size() > MAXP) rows.resize(MAXP);
-    for (int c = 0; c < C; ++c) { pairedRows[c].clear(); for (auto& r : rows) pairedRows[c].push_back(r[c]); }
   }
   auto pairedCell = [&](int c, int i, int k, bool del) {    // row i of chain c's paired block, column k
     const int r = pairedRows[c][i];

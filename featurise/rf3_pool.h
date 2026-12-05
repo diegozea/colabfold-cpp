@@ -3,8 +3,9 @@
 // is_paired column zero but for the query - so every species-paired row of a heteromer read 0.
 //
 //   one a3m per protein ENTITY (its paired rows, then its unpaired rows without the query): parse_a3m keeps the first
-//     10,000, no deduplication. A row's TaxID is its header's `TaxID=N`; a paired row r without one is keyed 900000+r
-//     (the one a3m per chain an RF3 user writes from AF3's paired rows), an unpaired row without one pairs nothing
+//     10,000, no deduplication. Paired row r is keyed 900000+r - ColabFold's MMseqs2 pairing, row r one organism in
+//     every chain - and an unpaired row pairs nothing: a header's `TaxID=N` is not read (every model here takes
+//     ColabFold's pairs as given, 2026-12-05)
 //   several entities: join_multiple_msas_by_tax_id(dense=True), left to right - each join keeps the rows whose TaxIDs
 //     both sides share, ordered by (is the query's TaxID, the TaxID as a string, identity to the query) all
 //     descending (ties in reverse row order: a reversed lexsort), the k-th copy of a TaxID with the other side's k-th;
@@ -37,13 +38,6 @@ struct Rf3Msa {
   std::vector<char> isPaired;         // rows x width (the dense result's)
 };
 
-inline std::string rf3TaxId(const std::string& description, long fallback) {
-  static const std::regex re("TaxID=(\\d+)");
-  std::smatch m;
-  if (std::regex_search(description, m, re)) return m[1].str();
-  return fallback < 0 ? std::string() : std::to_string(fallback);
-}
-
 // one entity's a3m rows, parsed (AF3's a3m parser: capitals and '-' columns, the lower-case before a column its count)
 inline Rf3Msa rf3EntityMsa(const std::string& paired, const std::string& unpaired, const std::string& sequence) {
   auto P = chaiFasta(paired), U = chaiFasta(unpaired);
@@ -52,8 +46,8 @@ inline Rf3Msa rf3EntityMsa(const std::string& paired, const std::string& unpaire
     size_t a = s.find_first_not_of(" \t\r"), z = s.find_last_not_of(" \t\r");
     return a == std::string::npos ? std::string() : s.substr(a, z - a + 1);
   };
-  for (size_t r = 0; r < P.size(); ++r) rows.push_back({strip(P[r].second), rf3TaxId(P[r].first, r ? 900000 + (long)r : -1)});
-  for (size_t r = rows.empty() ? 0 : 1; r < U.size(); ++r) rows.push_back({strip(U[r].second), rf3TaxId(U[r].first, -1)});
+  for (size_t r = 0; r < P.size(); ++r) rows.push_back({strip(P[r].second), r ? std::to_string(900000 + (long)r) : std::string()});
+  for (size_t r = rows.empty() ? 0 : 1; r < U.size(); ++r) rows.push_back({strip(U[r].second), std::string()});
   std::vector<std::pair<std::string, std::string>> kept;
   for (auto& r : rows) if (!r.first.empty()) kept.push_back(r);
   if (kept.empty()) kept.push_back({sequence, ""});

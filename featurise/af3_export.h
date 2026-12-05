@@ -754,8 +754,8 @@ inline Af3Export exportAf3(const Args& args) {
         chains.push_back(one);
         if (o.msaCoversNucleic || one.kind == "protein") { lengths.push_back((int)one.sequence.size()); ids.push_back((int)c + 1); }
       }
-      // each chain's own alignment, as chai-lab's a3m route reads it (chai_pool.h chaiA3mTable): a job's own
-      // unpairedMsa, else that chain's rows out of the merged alignment
+      // each chain's own alignment (chai_pool.h): a job's own unpairedMsa, else that chain's rows out of the merged
+      // alignment
       std::vector<std::string> own = chainUnpaired;
       if (own.empty()) {
         const std::string& text = !alignment.blocks ? alignment.single
@@ -764,9 +764,24 @@ inline Af3Export exportAf3(const Args& args) {
         for (size_t c = 0, at = 0; c < chains.size(); ++c)
           own.push_back(o.msaCoversNucleic || chains[c].kind == "protein" ? split[at++] : "");
       }
+      // with ColabFold's paired rows (a complex's search, or a job's pairedMsa): chai-lab's own ColabFold-server route
+      // (chaiServerTable: the paired rows keyed by their row, as the MMseqs2 pairing aligned them); else the a3m route
+      std::vector<std::string> pairedOwn = chainPaired;
+      if (pairedOwn.empty() && alignment.blocks && alignment.hasPaired) {
+        std::vector<std::string> split = chaiSplitMerged(alignment.paired, lengths, ids, true);
+        for (size_t c = 0, at = 0; c < chains.size(); ++c)
+          pairedOwn.push_back(o.msaCoversNucleic || chains[c].kind == "protein" ? split[at++] : "");
+      }
+      bool serverRoute = false;
+      for (size_t c = 0; c < pairedOwn.size(); ++c)
+        if (c < chains.size() && chains[c].kind == "protein" && chaiFasta(pairedOwn[c]).size() > 1) serverRoute = true;
       std::vector<std::vector<ChaiTableRow>> tables(chains.size());
-      for (size_t c = 0; c < chains.size() && c < own.size(); ++c)
-        if (chains[c].kind == "protein" && !own[c].empty()) tables[c] = chaiA3mTable(own[c]);
+      for (size_t c = 0; c < chains.size() && c < own.size(); ++c) {
+        if (chains[c].kind != "protein" || own[c].empty()) continue;
+        if (!serverRoute) { tables[c] = chaiA3mTable(own[c]); continue; }
+        const std::string p = c < pairedOwn.size() && !pairedOwn[c].empty() ? pairedOwn[c] : ">query\n" + chains[c].sequence + "\n";
+        tables[c] = chaiServerTable(p, own[c]);
+      }
       applied = applyChaiMsa(batch, chains, tables, o.msaCoversNucleic);
     }
     if (!applied) {
