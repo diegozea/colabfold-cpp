@@ -49,7 +49,7 @@ struct FeaturiseOptions {
   bool boltz2ConformerSets = false;               // boltz2: each residue drawn from Boltz-2's ten stored (conformerSeed)
   bool intellifold2Conformers = false;            // intellifold2: on its CCD cache's Computed conformer, uncentred
   bool esmfold2Conformers = false;                // esmfold2: on biohub's ccd.pkl Computed conformer, as-is
-  bool translateConformers = false; double conformerSeed = 0;
+  int translateConformers = 0; double conformerSeed = 0;   // 0 none, 1 Protenix U(-1, 1), 2 AF3 N(0, 1) (tables.h)
   bool declaredBondLeavingAtoms = false;          // opendde, protenix: the leaving group at each declared bond dropped   // opendde, protenix: each conformer moved by U(-1, 1)
   bool keepLigandLeavingAtoms = false;            // boltz2, intellifold2, chai1: a glycan ligand keeps its O1 (glycanO1Leaving)
   bool dnaGapMsa = false;                         // openbind0: a DNA chain gap in every MSA row, DNA and ligand profiles zero
@@ -1348,12 +1348,27 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
 
-  // opendde, protenix, mol1: each centred conformer turned by a uniform random rotation and moved by U(-1, 1) per axis,
-  // as Protenix's featuriser does (random_transform: Rotation.random(), then the shift) - four normals (a quaternion,
-  // Box-Muller) then three uniforms a reference space, ascending ref_space_uid, from the fold's seed (featurise.js)
-  if (o.translateConformers) {
+  // each conformer turned by a uniform random rotation and moved, as every reference but Boltz-2's (above) and chai-1's
+  // and IntelliFold-2's (their own) does at inference: 1 (opendde, protenix2, mol1) Protenix's random_transform, centred,
+  // Rotation.random(), U(-1, 1) per axis; 2 (alphafold3, rosettafold3, openbind0) AF3's random_augmentation - centred
+  // here if the family does not already centre - a uniform rotation, N(0, 1) per axis. Four normals (a quaternion,
+  // Box-Muller) then three draws a reference space, ascending ref_space_uid, from the fold's seed (featurise.js)
+  if (o.translateConformers != 0) {
     std::set<int> uids;
     for (int slot = 0; slot < tokens * DENSE; ++slot) if (b.refMask[slot] != 0) uids.insert(b.refSpaceUid[slot]);
+    if (o.translateConformers == 2 && !o.centreRefConformers) {
+      std::map<int, std::array<double, 4>> sums;
+      for (int slot = 0; slot < tokens * DENSE; ++slot) {
+        if (b.refMask[slot] == 0) continue;
+        auto& e = sums[b.refSpaceUid[slot]];
+        e[0] += b.refPos[slot * 3]; e[1] += b.refPos[slot * 3 + 1]; e[2] += b.refPos[slot * 3 + 2]; e[3] += 1;
+      }
+      for (int slot = 0; slot < tokens * DENSE; ++slot) {
+        if (b.refMask[slot] == 0) continue;
+        auto& e = sums[b.refSpaceUid[slot]];
+        for (int k = 0; k < 3; ++k) b.refPos[slot * 3 + k] = (float)((double)b.refPos[slot * 3 + k] - e[k] / e[3]);
+      }
+    }
     Uniform uniform(o.conformerSeed);
     auto normal = [&]() { double u1 = uniform(), u2 = uniform();
                           return std::sqrt(-2 * jsmath::log(u1)) * jsmath::cos(2 * 3.141592653589793 * u2); };
@@ -1362,7 +1377,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       double a = normal(), bq = normal(), c = normal(), d = normal();
       const double n = std::sqrt(a * a + bq * bq + c * c + d * d);
       a /= n; bq /= n; c /= n; d /= n;
-      const double x = 2 * uniform() - 1, y = 2 * uniform() - 1, z = 2 * uniform() - 1;
+      const bool gaussian = o.translateConformers == 2;
+      const double x = gaussian ? normal() : 2 * uniform() - 1, y = gaussian ? normal() : 2 * uniform() - 1,
+                   z = gaussian ? normal() : 2 * uniform() - 1;
       motion[uid] = {a * a + bq * bq - c * c - d * d, 2 * (bq * c - a * d), 2 * (bq * d + a * c),
                      2 * (bq * c + a * d), a * a - bq * bq + c * c - d * d, 2 * (c * d - a * bq),
                      2 * (bq * d - a * c), 2 * (c * d + a * bq), a * a - bq * bq - c * c + d * d, x, y, z};
