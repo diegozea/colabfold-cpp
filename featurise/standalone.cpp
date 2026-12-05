@@ -231,6 +231,8 @@ MODELS (--model=)
   ef2-fast-300m        its 300M sibling, 129 MB + 130 MB
   ef2-fast, ef2
                        the released checkpoints on ESM-C 6B, downloaded the first time (ef2/README.md)
+  ef2.1-fast, ef2.1    their 2.1 releases: the same weights with a retrained confidence head, which no
+                       longer over-reports pLDDT on disordered regions
 
 INPUT
   --job=<job.json>         an AlphaFold 3 job file: proteins, DNA, RNA, ligands (CCD or SMILES), ions, modified
@@ -240,7 +242,7 @@ INPUT
   --ligands=GOL,ATP        ligands by CCD code
   --smiles='CCO|c1ccccc1'  ligands by SMILES, '|'-separated
   --modify=SEP@3[@<chain>] modified residues: CODE@position (1-based), comma-separated
-  --a3m=<a.a3m>[,<b.a3m>]  the released ef2-fast and ef2 only; the fast 600M/300M read no alignment
+  --a3m=<a.a3m>[,<b.a3m>]  the released ef2-fast, ef2, ef2.1-fast and ef2.1 only; the fast 600M/300M read no alignment
   --ccd=<components.cif>   read CCD components from this local dictionary instead of the RCSB (as af3 does)
   --ccd-dir=<dir>          where components fetched from the RCSB are cached (default ~/.cache/localfold/ccd)
   (no templates)

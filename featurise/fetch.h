@@ -62,7 +62,10 @@ inline const std::vector<BlobEntry>& blobTable() {
                            rf3Absent = "535beb5f1c0f3849d23dcdc9c28a3d2338173266",
                            // biohub's ESMFold2 and ESMFold2-Fast at blob convention 4 (451 s_inputs rows, DN kept),
                            // float32 - the walk's (ef2/make_walk.py) - with each one's language-model shim beside it
-                           ef2c4 = "6527d516857d9006063536809505951e2c30df9f";
+                           ef2c4 = "6527d516857d9006063536809505951e2c30df9f",
+                           // biohub's ESMFold2.1 and ESMFold2.1-Fast (2026-12-03): the two above with a retrained
+                           // confidence head, every other record theirs (colabfold-jax converters/esmfold2.py)
+                           ef21 = "a6d5b4833d57d5707dd1c22653e9de9e5da186be";
   static const std::vector<BlobEntry> t = {
     {"af3", "alphafold3/af3.int8.bin.zst", r2},     // (Google DeepMind's: academic, non-commercial use, terms first)
     {"chai1", "chai1/chai1.int8.bin.zst", chaiRestraints},
@@ -78,6 +81,8 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"esmc", "lm/esmc.bin.zst", ef2c4},             // (ESMFold2's ESM-C 6B: int8 as published, its only form)
     {"esmfold2", "esmfold2/esmfold2.bin.zst", ef2c4, "esmfold2/esmfold2.lm.npz"},
     {"esmfold2_fast", "esmfold2/esmfold2_fast.bin.zst", ef2c4, "esmfold2/esmfold2_fast.lm.npz"},
+    {"esmfold2_1", "esmfold2/esmfold2_1.bin.zst", ef21, "esmfold2/esmfold2_1.lm.npz"},
+    {"esmfold2_1_fast", "esmfold2/esmfold2_1_fast.bin.zst", ef21, "esmfold2/esmfold2_1_fast.lm.npz"},
     // BioEmu2 (microsoft/bioemu2-preview, MIT; bioemu2): int8 at the commit that published it
     {"bioemu2", "bioemu2/bioemu2.int8.bin.zst", "cd1c01aa9a963a5e4e45782f456680b299c63fcb"},
   };
@@ -389,7 +394,7 @@ inline const std::vector<std::string>& af3Models() {
 }
 inline std::string modelNames() {
   return "af3, boltz2, chai1, protenix2, intellifold2, rosettafold3, opendde, openbind0, mol1 (af3); model_1_ptm ... model_5_ptm, "
-         "model_1_multimer_v3 ... model_5_multimer_v3 (af2); ef2-fast-600m, ef2-fast-300m, ef2-fast, ef2 (ef2); bioemu2 (bioemu2); rfd4p (rfd4p)";
+         "model_1_multimer_v3 ... model_5_multimer_v3 (af2); ef2-fast-600m, ef2-fast-300m, ef2-fast, ef2, ef2.1-fast, ef2.1 (ef2); bioemu2 (bioemu2); rfd4p (rfd4p)";
 }
 // which binary folds a model, by name alone - nothing fetched (a binary asks this before downloading anything)
 inline std::string portOf(const std::string& name) {
@@ -397,7 +402,9 @@ inline std::string portOf(const std::string& name) {
   bool monomer = name.size() == 11 && name.compare(0, 6, "model_") == 0 && name.compare(7, 4, "_ptm") == 0;
   bool multimer = name.size() == 19 && name.compare(0, 6, "model_") == 0 && name.compare(7, 12, "_multimer_v3") == 0;
   if ((monomer || multimer) && name[6] >= '1' && name[6] <= '5') return "af2";
-  if (name == "ef2-fast-600m" || name == "ef2-fast-300m" || name == "ef2" || name == "ef2-fast") return "ef2";
+  if (name == "ef2-fast-600m" || name == "ef2-fast-300m" || name == "ef2" || name == "ef2-fast" || name == "ef2.1" ||
+      name == "ef2.1-fast")
+    return "ef2";
   if (name == "bioemu2") return "bioemu2";
   if (name == "rfd4p") return "rfd4p";
   throw std::runtime_error("no model " + name + ": " + modelNames());
@@ -424,6 +431,8 @@ inline ModelWeights model(const std::string& root, const std::string& name) {
   if (name == "ef2-fast-300m") return {"ef2", {bundle(root, "ef2-fast-300m"), bundle(root, "esmc-300m")}};
   if (name == "ef2" || name == "ef2-fast")          // biohub's released ESMFold2 and ESMFold2-Fast, on ESM-C 6B
     return {"ef2", {blob(root, name == "ef2" ? "esmfold2" : "esmfold2_fast"), blob(root, "esmc")}};
+  if (name == "ef2.1" || name == "ef2.1-fast")      // ...and their 2.1 releases (a retrained confidence head)
+    return {"ef2", {blob(root, name == "ef2.1" ? "esmfold2_1" : "esmfold2_1_fast"), blob(root, "esmc")}};
   throw std::runtime_error("no model " + name + ": " + modelNames());
 }
 
