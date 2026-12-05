@@ -1348,18 +1348,32 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
 
-  // opendde, protenix: each centred conformer moved by U(-1, 1) per axis, three uniforms a reference space in ascending
-  // ref_space_uid from the fold's seed (featurise.js)
+  // opendde, protenix, mol1: each centred conformer turned by a uniform random rotation and moved by U(-1, 1) per axis,
+  // as Protenix's featuriser does (random_transform: Rotation.random(), then the shift) - four normals (a quaternion,
+  // Box-Muller) then three uniforms a reference space, ascending ref_space_uid, from the fold's seed (featurise.js)
   if (o.translateConformers) {
     std::set<int> uids;
     for (int slot = 0; slot < tokens * DENSE; ++slot) if (b.refMask[slot] != 0) uids.insert(b.refSpaceUid[slot]);
     Uniform uniform(o.conformerSeed);
-    std::map<int, std::array<double, 3>> shift;
-    for (int uid : uids) { double x = 2 * uniform() - 1, y = 2 * uniform() - 1, z = 2 * uniform() - 1; shift[uid] = {x, y, z}; }
+    auto normal = [&]() { double u1 = uniform(), u2 = uniform();
+                          return std::sqrt(-2 * jsmath::log(u1)) * jsmath::cos(2 * 3.141592653589793 * u2); };
+    std::map<int, std::array<double, 12>> motion;
+    for (int uid : uids) {
+      double a = normal(), bq = normal(), c = normal(), d = normal();
+      const double n = std::sqrt(a * a + bq * bq + c * c + d * d);
+      a /= n; bq /= n; c /= n; d /= n;
+      const double x = 2 * uniform() - 1, y = 2 * uniform() - 1, z = 2 * uniform() - 1;
+      motion[uid] = {a * a + bq * bq - c * c - d * d, 2 * (bq * c - a * d), 2 * (bq * d + a * c),
+                     2 * (bq * c + a * d), a * a - bq * bq + c * c - d * d, 2 * (c * d - a * bq),
+                     2 * (bq * d - a * c), 2 * (c * d + a * bq), a * a - bq * bq - c * c + d * d, x, y, z};
+    }
     for (int slot = 0; slot < tokens * DENSE; ++slot) {
       if (b.refMask[slot] == 0) continue;
-      auto& s = shift[b.refSpaceUid[slot]];
-      for (int k = 0; k < 3; ++k) b.refPos[slot * 3 + k] = (float)((double)b.refPos[slot * 3 + k] + s[k]);
+      const auto& m = motion[b.refSpaceUid[slot]];
+      const double x = b.refPos[slot * 3], y = b.refPos[slot * 3 + 1], z = b.refPos[slot * 3 + 2];
+      b.refPos[slot * 3] = (float)(m[0] * x + m[1] * y + m[2] * z + m[9]);
+      b.refPos[slot * 3 + 1] = (float)(m[3] * x + m[4] * y + m[5] * z + m[10]);
+      b.refPos[slot * 3 + 2] = (float)(m[6] * x + m[7] * y + m[8] * z + m[11]);
     }
   }
 

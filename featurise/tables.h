@@ -39,7 +39,7 @@ struct FamilyFlags {
   bool declaredBondFeature;         // chai1: every declared bond as its own directed token matrix (declaredBondMatrix)
   bool chaiConformers;              // chai1: standard residues on chai-lab's conformers (chai1Conformers)
   bool nativeNonproteinMsa;         // opendde, protenix: a ligand UNK in the MSA, a nucleic chain's gap rows its query
-  bool translateConformers;         // opendde, protenix: each centred conformer moved by U(-1, 1) per axis (the fold's seed)
+  bool translateConformers;         // opendde, protenix2, mol1: each centred conformer rotated (uniform) and moved by U(-1, 1) per axis (the fold's seed)
   bool declaredBondLeavingAtoms;    // opendde, protenix: the CCD leaving group at each declared bond dropped (declaredBondLeaving)
   bool keepLigandLeavingAtoms;      // boltz2, intellifold2, chai1: a ligand's glycan keeps its O1 (glycanO1Leaving)
   bool dnaGapMsa;                   // openbind0: a DNA chain gap in every MSA row, DNA and ligand profiles zero

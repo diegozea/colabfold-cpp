@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "af3_extras.h"
+#include "af3_weights.h"     // (dialectNamed: a family's own msaDepth)
 #include "ccd.h"
 #include "entries.h"
 #include "featurise.h"
@@ -787,7 +788,11 @@ inline Af3Export exportAf3(const Args& args) {
       chai1ConstraintFeatures(t, request.constraints, batch.tokenDistanceRestraint, batch.tokenPairPocketRestraint);
     }
   }
-  batch.numMsa = jsParseFloat(args.option("max-msa", "1024"));   // the trunk's rows a pass, drawn afresh each (msa_draw.h)
+  // the trunk's rows a pass, drawn afresh each (msa_draw.h): AF3's num_msa 1024, or the family's own (dialect msaDepth:
+  // OpenDDE's msa_depth 1280, config/data.py)
+  std::string depth = "1024";
+  for (auto& [k, v] : weights::dialectNamed(familyName).t->walk) if (std::string(k) == "msaDepth") depth = v;
+  batch.numMsa = jsParseFloat(args.option("max-msa", depth));
   addBatch(E, batch, !D.chaiTokenEmbedding);
   if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch);
   E.i("batch.contactClasses", af3ContactClasses(batch));
