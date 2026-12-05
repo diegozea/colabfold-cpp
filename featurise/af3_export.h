@@ -531,9 +531,7 @@ inline Af3Export exportAf3(const Args& args) {
       found.hits = one.hits;
       out.searchA3m = one.a3m;
     } else {
-      // (Boltz-2 and IntelliFold-2 pair over the environmental databases too, as their own server calls do)
-      search::ComplexSearched many = search::searchComplex(proteins, "af3", say,
-                                                           familyName == "boltz2" || familyName == "intellifold2");
+      search::ComplexSearched many = search::searchComplex(proteins, "af3", say);
       alignment.blocks = true;
       alignment.hasPaired = many.merged.hasPaired; alignment.paired = many.merged.paired;
       alignment.hasUnpaired = true; alignment.unpaired = many.merged.unpaired;
