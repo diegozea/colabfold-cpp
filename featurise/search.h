@@ -262,11 +262,14 @@ inline Searched searchOne(const std::string& sequenceValue, const std::function<
   return s;
 }
 
-// generateMmseqs2PairedMsa: the distinct chains' paired rows, one A3M each
-inline std::vector<std::string> searchPaired(const std::vector<std::string>& unique, const std::function<void(const std::string&)>& say) {
+// generateMmseqs2PairedMsa: the distinct chains' paired rows, one A3M each. `env`: pairing over the environmental
+// databases as well (mode pairgreedy-env) - Boltz-2's and IntelliFold-2's own server call (run_mmseqs2(...,
+// use_env=True, use_pairing=True)), where ColabFold pairs UniRef alone (use_envpair off)
+inline std::vector<std::string> searchPaired(const std::vector<std::string>& unique, const std::function<void(const std::string&)>& say,
+                                             bool env = false) {
   std::string query;
   for (size_t i = 0; i < unique.size(); ++i) query += ">" + std::to_string(101 + i) + "\n" + unique[i] + "\n";
-  auto files = readTarFiles(runJob(query, "pair", "pairgreedy", say));
+  auto files = readTarFiles(runJob(query, "pair", env ? "pairgreedy-env" : "pairgreedy", say));
   const std::string* pair = findFile(files, "pair.a3m");
   if (!pair) throw std::runtime_error("MMseqs2 pairing result is missing pair.a3m");
   std::vector<std::string> out;
@@ -416,7 +419,7 @@ inline Merged mergeSearchedChains(const std::vector<std::string>& sequences, con
 struct ComplexSearched { Merged merged; Hits hits; std::vector<std::string> chainA3ms; };
 // generateMmseqs2ComplexMsa: each distinct chain searched once, paired when the model reads pairs
 inline ComplexSearched searchComplex(const std::vector<std::string>& values, const std::string& model,
-                                     const std::function<void(const std::string&)>& say) {
+                                     const std::function<void(const std::string&)>& say, bool pairEnv = false) {
   if (values.size() < 2) throw std::runtime_error("a complex MSA requires at least two chain sequences");
   std::vector<std::string> sequences, unique;
   for (auto& v : values) sequences.push_back(normalizedSequence(v));
@@ -428,7 +431,7 @@ inline ComplexSearched searchComplex(const std::vector<std::string>& values, con
   for (auto& s : sequences) out.chainA3ms.push_back(bySequence[s].a3m);
   std::map<std::string, std::string> paired;
   if (model != "monomer" && unique.size() > 1) {
-    auto list = searchPaired(unique, [&](const std::string& m) { say("paired search: " + m); });
+    auto list = searchPaired(unique, [&](const std::string& m) { say("paired search: " + m); }, pairEnv);
     for (size_t i = 0; i < unique.size(); ++i) paired[unique[i]] = list[i];
   }
   out.merged = mergeSearchedChains(sequences, out.chainA3ms, paired, model);
