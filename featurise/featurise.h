@@ -1353,7 +1353,27 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   // Rotation.random(), U(-1, 1) per axis; 2 (alphafold3, rosettafold3, openbind0) AF3's random_augmentation - centred
   // here if the family does not already centre - a uniform rotation, N(0, 1) per axis. Four normals (a quaternion,
   // Box-Muller) then three draws a reference space, ascending ref_space_uid, from the fold's seed (featurise.js)
-  if (o.translateConformers != 0) {
+  // 3 (intellifold2): ONE rotation and N(0, 1) shift for the whole ref_pos, uncentred - its featurizer's
+  // center_random_augmentation(ref_pos[None], ..., centering=False), a single draw over every atom
+  if (o.translateConformers == 3) {
+    Uniform uniform(o.conformerSeed);
+    auto normal = [&]() { double u1 = uniform(), u2 = uniform();
+                          return std::sqrt(-2 * jsmath::log(u1)) * jsmath::cos(2 * 3.141592653589793 * u2); };
+    double a = normal(), bq = normal(), c = normal(), d = normal();
+    const double n = std::sqrt(a * a + bq * bq + c * c + d * d);
+    a /= n; bq /= n; c /= n; d /= n;
+    const double tx = normal(), ty = normal(), tz = normal();
+    const double m[9] = {a * a + bq * bq - c * c - d * d, 2 * (bq * c - a * d), 2 * (bq * d + a * c),
+                         2 * (bq * c + a * d), a * a - bq * bq + c * c - d * d, 2 * (c * d - a * bq),
+                         2 * (bq * d - a * c), 2 * (c * d + a * bq), a * a - bq * bq - c * c + d * d};
+    for (int slot = 0; slot < tokens * DENSE; ++slot) {
+      if (b.refMask[slot] == 0) continue;
+      const double x = b.refPos[slot * 3], y = b.refPos[slot * 3 + 1], z = b.refPos[slot * 3 + 2];
+      b.refPos[slot * 3] = (float)(m[0] * x + m[1] * y + m[2] * z + tx);
+      b.refPos[slot * 3 + 1] = (float)(m[3] * x + m[4] * y + m[5] * z + ty);
+      b.refPos[slot * 3 + 2] = (float)(m[6] * x + m[7] * y + m[8] * z + tz);
+    }
+  } else if (o.translateConformers != 0) {
     std::set<int> uids;
     for (int slot = 0; slot < tokens * DENSE; ++slot) if (b.refMask[slot] != 0) uids.insert(b.refSpaceUid[slot]);
     if (o.translateConformers == 2 && !o.centreRefConformers) {

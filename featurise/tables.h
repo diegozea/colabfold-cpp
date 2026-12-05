@@ -41,7 +41,8 @@ struct FamilyFlags {
   bool nativeNonproteinMsa;         // opendde, protenix: a ligand UNK in the MSA, a nucleic chain's gap rows its query
   int translateConformers;          // each conformer turned by a uniform random rotation and moved, the fold's seed: 1 by U(-1, 1) per
                                     // axis (opendde, protenix2, mol1: Protenix's random_transform), 2 centred then by N(0, 1) (alphafold3,
-                                    // rosettafold3, openbind0: AF3's random_augmentation, atomworks', OpenFold3's centre_random_augmentation)
+                                    // rosettafold3, openbind0: AF3's random_augmentation, atomworks', OpenFold3's centre_random_augmentation); 3 one
+                                    // motion for the whole ref_pos, uncentred (intellifold2: center_random_augmentation, centering=False)
   bool declaredBondLeavingAtoms;    // opendde, protenix: the CCD leaving group at each declared bond dropped (declaredBondLeaving)
   bool keepLigandLeavingAtoms;      // boltz2, intellifold2, chai1: a ligand's glycan keeps its O1 (glycanO1Leaving)
   bool dnaGapMsa;                   // openbind0: a DNA chain gap in every MSA row, DNA and ligand profiles zero
