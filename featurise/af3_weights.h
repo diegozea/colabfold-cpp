@@ -3,7 +3,7 @@
 // OpenDDE's expander, refiner and confidence head), walked in the order af3/export-model.mjs walks their
 // objects - so each native tensor gets the bundle tensor (or the slice of a stacked one) the page's loader reads
 // for it, the zeros and ones the loader makes, the per-block LayerNorm scales it folds into their projections,
-// every width it reads off a shape, and the family's dialect (dialects.inc, generated from shared/af3/dialect.js).
+// every width it reads off a shape, and the family's dialect (dialect.h: dialects.inc and variants.h).
 //
 // 🔴 THIS REPLACED af3/maps/*.map, which were these lines written to a file by cuda/make_map.mjs from a
 // float32 export - Node at every re-export, and a file per model to keep in step. The lines are the same format
@@ -23,29 +23,14 @@
 
 namespace lf::weights {
 
-struct DialectTable {
-  const char* name;
-  std::vector<std::pair<const char*, const char*>> walk;     // the `trunk.dialect.*` metadata lines, in order
-  std::vector<std::pair<const char*, const char*>> values;   // every field: "true", "false", "null", a number, ...
-};
-#include "dialects.inc"
-
+// a family's (or a variant's) conventions, read by name (dialect.h dialectRows: dialects.inc and variants.h)
 struct Dialect {
-  const DialectTable* t = nullptr;
-  std::string value(const std::string& key) const {
-    for (auto& [k, v] : t->values) if (key == k) return v;
-    return "";                                                // undefined
-  }
+  const DialectRow* t = nullptr;
+  std::string value(const std::string& key) const { return t->value(key); }   // "" when undefined
   bool is(const std::string& key) const { return value(key) == "true"; }   // dialect.key === true
   bool defined(const std::string& key) const { std::string v = value(key); return !v.empty() && v != "null"; }
 };
-inline Dialect dialectNamed(std::string model) {
-  for (auto& [alias, name] : familyAliases()) if (alias == model) { model = name; break; }
-  for (auto& d : dialectTables()) if (model == d.name) return Dialect{&d};
-  std::string known;
-  for (auto& d : dialectTables()) known += (known.empty() ? "" : ", ") + std::string(d.name);
-  throw std::runtime_error("no AF3 dialect for model \"" + model + "\"; known: " + known);
-}
+inline Dialect dialectNamed(const std::string& model) { return Dialect{&dialectRow(model)}; }
 
 // a bundle's tensors: name -> shape
 struct Shapes {
@@ -329,7 +314,7 @@ inline void trunkWeights(Walk& w, const Dialect& d, bool& dialectWritten) {
   const std::string PF = hasMixer ? PAIRFORMER_AFTER_MIXER : PAIRFORMER;
   long long pairformerBlocks = w.S.dims(PF + "/single_attention_q_projection/bias")[0];
   long long msaBlocks = w.S.dims(MSA_STACK + "/outer_product_mean/output_b")[0];
-  for (auto& [k, v] : d.t->walk) w.raw(std::string("m trunk.dialect.") + k + " " + v);
+  for (auto& [k, v] : dialectWalk(*d.t)) w.raw("m trunk.dialect." + k + " " + v);
   dialectWritten = true;
   embedderWeights(w, "trunk.embedder");
   templateWeights(w, "trunk.template", d);
@@ -642,7 +627,9 @@ inline void diffusionWeights(Walk& w, const std::string& p, const Dialect& d, bo
   }
   std::string e = p + ".encoder";
   w.num(e + ".channels", 128); w.num(e + ".pairChannels", 16); w.num(e + ".heads", 4); w.num(e + ".dimension", 32);
-  w.num(e + ".perTokenChannels", 768); w.num(e + ".trunkSingleChannels", 384);
+  w.num(e + ".perTokenChannels", 768);
+  // (the trunk's widths, off the tensors: OpenDDE-v2's single is 512 where AF3's and v1's are 384)
+  w.num(e + ".trunkSingleChannels", w.S.dims(HEAD + "/diffusion_lnorm_trunk_single_cond/scale")[0]);
   w.num(e + ".trunkPairChannels", w.S.dims(HEAD + "/diffusion_embed_trunk_pair_cond/weights")[0]);
   auto TE = [&](const std::string& path, const std::string& name) { w.whole(e + path, HEAD + "/" + name); };
   TE(".singleToPairCondRow", "diffusion_single_to_pair_cond_row_1/weights");

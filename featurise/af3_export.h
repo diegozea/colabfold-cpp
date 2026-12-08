@@ -111,6 +111,35 @@ struct SearchState { bool searched = false; search::Hits hits; std::vector<int> 
 
 struct TemplatePart { std::string text; bool hasChain = false; std::string chain; int queryChain = 0; std::string label;
                       bool hasMapping = false; std::vector<std::pair<int, int>> mapping; };
+// opendde_v2 (variants.h unknownMasked): OpenDDE 2.0.0's masked positions - a protein, RNA or DNA token whose residue
+// is the unknown one (UNK 20, N/DN 30), not a ligand's or a modified residue's (data/inference/featurizer.py)
+inline std::vector<int> unknownMaskedTokens(const Batch& b) {
+  std::vector<int> out;
+  for (int t = 0; t < b.tokens; ++t) {
+    if (b.isLigand[t] || b.isModified[t] || b.seqMask[t] == 0) continue;
+    const bool nucleic = b.isRna[t] || b.isDna[t];
+    if (nucleic ? b.aatype[t] == 30 : b.aatype[t] == UNK_AATYPE) out.push_back(t);
+  }
+  return out;
+}
+// ...and their MSA identity cleared (model_view.py sanitize_masked_external_features): every row GAP but the query's,
+// which keeps its unknown; the profile rebuilt from that column, weighted by msa_mask as there; no deletions
+inline void clearUnknownMsa(Batch& b, const std::vector<int>& masked) {
+  const size_t T = (size_t)b.tokens;
+  for (int t : masked) {
+    std::vector<float> count(RESTYPES, 0.f);
+    float weight = 0;
+    for (int row = 0; row < b.sequences; ++row) {
+      size_t at = (size_t)row * T + t;
+      b.msa[at] = row == 0 ? (int8_t)b.aatype[t] : (int8_t)MSA_GAP;
+      b.deletionMatrix[at] = 0;
+      if (b.msaMask[at]) { count[b.msa[at]] += 1.f; weight += 1.f; }
+    }
+    for (int k = 0; k < RESTYPES; ++k) b.profile[(size_t)t * RESTYPES + k] = count[k] / std::max(weight, 1.f);
+    b.deletionMean[t] = 0;
+  }
+}
+
 inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, const FamilyFlags& D, const std::vector<std::string>& chains,
                          const std::vector<std::vector<JobTemplate>>& jobTemplates, const Expanded* request, const SearchState& found) {
   Entries& E = out.entries;
@@ -260,6 +289,16 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     std::vector<float> coverage = coverageOf(slot, tokens);
     slots.push_back({slot, multichainMaskFor(batch.asymId, tokens, &coverage, false)});
   }
+  // opendde_v2: no template atoms at a masked position, and a template's restype UNK at a protein one - in its empty
+  // slots too (2.0.0 sanitises after its dummy templates are built)
+  const std::vector<int> masked = D.unknownMasked ? unknownMaskedTokens(batch) : std::vector<int>{};
+  for (auto& sm : slots)
+    for (int t : masked) {
+      std::fill(sm.slot.atomMask.begin() + (size_t)t * sm.slot.slots, sm.slot.atomMask.begin() + (size_t)(t + 1) * sm.slot.slots, 0.f);
+      std::fill(sm.slot.atomPositions.begin() + (size_t)t * sm.slot.slots * 3,
+                sm.slot.atomPositions.begin() + (size_t)(t + 1) * sm.slot.slots * 3, 0.f);
+      if (!batch.isRna[t] && !batch.isDna[t]) sm.slot.aatype[t] = UNK_AATYPE;
+    }
   if (D.chiralCentres) addChiralCentres(E, batch);
 
   bool fused = D.fusedDistogramBins > 0 || D.boltz2TemplateFeatures || D.rosettafold3TemplateFeatures;
@@ -314,6 +353,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     for (size_t k = 0; k < slots.size(); ++k) passes.push_back({1, true, k, 0, false});
     int empty = N_TEMPLATES - (int)slots.size();
     if (empty > 0 && D.templateGapWhereNoAtoms) passes.push_back({empty, false, 0, 21, false});   // (openbind0: every empty slot GAP)
+    else if (slots.empty() && D.emptyTemplateGapAll) passes.push_back({empty, false, 0, 21, false});   // (opendde_v2: no template, all GAP)
     else if (empty > 0 && D.emptyTemplateAatype >= 0) {
       passes.push_back({1, false, 0, D.emptyTemplateAatype, false});
       if (empty > 1) passes.push_back({empty - 1, false, 0, 0, false});
@@ -335,7 +375,9 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
         }
       E.i(q + ".aatype", aatype);
     } else {
-      E.i(q + ".aatype", std::vector<int>(tokens, p.mean ? 0 : p.emptyAatype));
+      std::vector<int> aatype(tokens, p.mean ? 0 : p.emptyAatype);
+      for (int t : masked) if (!batch.isRna[t] && !batch.isDna[t]) aatype[t] = UNK_AATYPE;
+      E.i(q + ".aatype", aatype);
     }
     if (fused) {
       std::vector<int> idx;
@@ -665,8 +707,9 @@ inline Af3Export exportAf3(const Args& args) {
   // one, its own profile, single-sequence context and row deduplication (chai_msa.h)
   // Boltz-2 (and IntelliFold-2, its fork): their own MSA rows - and Boltz-2's per-cell msa_paired - as genuine Boltz-2 and
   // IntelliFold build them (boltz_pool.h)
-  const bool if2Msa = familyName == "intellifold2";
-  if ((familyName == "boltz2" || if2Msa) && alignment.present) {
+  const std::string familyIs = D.base.empty() ? D.name : D.base;   // (a variant's MSA is its family's - variants.h)
+  const bool if2Msa = familyIs == "intellifold2";
+  if ((familyIs == "boltz2" || if2Msa) && alignment.present) {
     auto seqs = splitOn(sequence, ':');
     std::vector<int> lengths, ids;
     for (size_t c = 0; c < seqs.size(); ++c)
@@ -694,7 +737,7 @@ inline Af3Export exportAf3(const Args& args) {
   }
   // Protenix-2, Mol-1 and OpenDDE: their own MSA rows, as genuine Protenix builds them (Mol-1's and OpenDDE's MSA code
   // is Protenix's, line for line) - species pairing, msa_pair_as_unpair (protenix_pool.h)
-  if ((familyName == "protenix2" || familyName == "mol1" || familyName == "opendde") && alignment.present) {
+  if ((familyIs == "protenix2" || familyIs == "mol1" || familyIs == "opendde") && alignment.present) {
     auto seqs = splitOn(sequence, ':');
     std::vector<int> lengths, ids;
     for (size_t c = 0; c < seqs.size(); ++c)
@@ -719,7 +762,7 @@ inline Af3Export exportAf3(const Args& args) {
     applyProtenixMsa(batch, chains);
   }
   // RoseTTAFold3: its own MSA rows and residue_is_paired, as atomworks builds them (rf3_pool.h)
-  if (familyName == "rosettafold3" && alignment.present) {
+  if (familyIs == "rosettafold3" && alignment.present) {
     auto seqs = splitOn(sequence, ':');
     std::vector<std::string> kinds;
     std::vector<int> lengths, ids;
@@ -803,10 +846,11 @@ inline Af3Export exportAf3(const Args& args) {
       chai1ConstraintFeatures(t, request.constraints, batch.tokenDistanceRestraint, batch.tokenPairPocketRestraint);
     }
   }
+  if (D.unknownMasked) clearUnknownMsa(batch, unknownMaskedTokens(batch));   // (after every family's own MSA rows)
   // the trunk's rows a pass, drawn afresh each (msa_draw.h): AF3's num_msa 1024, or the family's own (dialect msaDepth:
   // OpenDDE's msa_depth 1280, config/data.py)
-  std::string depth = "1024";
-  for (auto& [k, v] : weights::dialectNamed(familyName).t->walk) if (std::string(k) == "msaDepth") depth = v;
+  const std::string stated = dialectRow(familyName).value("msaDepth");
+  const std::string depth = stated.empty() ? "1024" : stated;
   batch.numMsa = jsParseFloat(args.option("max-msa", depth));
   addBatch(E, batch, !D.chaiTokenEmbedding);
   if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch);

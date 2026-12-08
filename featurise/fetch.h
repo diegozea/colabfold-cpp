@@ -65,7 +65,9 @@ inline const std::vector<BlobEntry>& blobTable() {
                            ef2c4 = "6527d516857d9006063536809505951e2c30df9f",
                            // biohub's ESMFold2.1 and ESMFold2.1-Fast (2026-12-03): the two above with a retrained
                            // confidence head, every other record theirs (colabfold-jax converters/esmfold2.py)
-                           ef21 = "a6d5b4833d57d5707dd1c22653e9de9e5da186be";
+                           ef21 = "a6d5b4833d57d5707dd1c22653e9de9e5da186be",
+                           // OpenDDE-v2 (Aureka, the OpenDDE-v2 Community License; colabfold-jax converters/opendde.py)
+                           opendde2 = "73fab36883c193147799069fe40ce9d3b7eb0b10";
   static const std::vector<BlobEntry> t = {
     {"af3", "alphafold3/af3.int8.bin.zst", r2},     // (Google DeepMind's: academic, non-commercial use, terms first)
     {"chai1", "chai1/chai1.int8.bin.zst", chaiRestraints},
@@ -75,6 +77,7 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"rosettafold3", "rosettafold3/rosettafold3.int8.bin.zst", rf3Absent},   // (its absent s_inputs rows)
     {"openbind0", "openfold3/openbind0.int8.bin.zst", r2},
     {"opendde", "opendde/opendde.int8.bin.zst", r2},
+    {"opendde_v2", "opendde/opendde_v2.int8.bin.zst", opendde2},
     // Mol-1 (Molence Bio, Apache-2.0): int8 at the commit that published it
     {"mol1", "mol1/mol1.int8.bin.zst", "1b41e3337b861081c321420c3f4a40ff9e2a6044"},
     {"esm2", "lm/esm2.bin.zst", r2},                // (chai-1's ESM2 3B: int8 as published, its only form)
@@ -389,11 +392,11 @@ inline std::string ccd(const std::string& root) {
 // float32 blobs with its ESM-C 6B, every one read as published.
 struct ModelWeights { std::string port; std::vector<std::string> dirs; };
 inline const std::vector<std::string>& af3Models() {
-  static const std::vector<std::string> m = {"af3", "boltz2", "chai1", "protenix2", "intellifold2", "rosettafold3", "opendde", "openbind0", "mol1"};
+  static const std::vector<std::string> m = {"af3", "boltz2", "chai1", "protenix2", "intellifold2", "rosettafold3", "opendde", "opendde_v2", "openbind0", "mol1"};
   return m;
 }
 inline std::string modelNames() {
-  return "af3, boltz2, chai1, protenix2, intellifold2, rosettafold3, opendde, openbind0, mol1 (af3); model_1_ptm ... model_5_ptm, "
+  return "af3, boltz2, chai1, protenix2, intellifold2, rosettafold3, opendde, opendde_v2, openbind0, mol1 (af3); model_1_ptm ... model_5_ptm, "
          "model_1_multimer_v3 ... model_5_multimer_v3 (af2); ef2-fast-600m, ef2-fast-300m, ef2-fast, ef2, ef2.1-fast, ef2.1 (ef2); bioemu2 (bioemu2); rfd4p (rfd4p)";
 }
 // which binary folds a model, by name alone - nothing fetched (a binary asks this before downloading anything)

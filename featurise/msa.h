@@ -231,6 +231,11 @@ inline int nucleicMsaCode(const std::string& kind, char c) {
 // layout: a row is not one chain's). Protein and RNA chains; a DNA chain's rows pass through
 inline A3m capMainMsa(const A3m& parsed, int cap, const std::vector<int>* chainOfColumn,
                       const std::vector<std::string>* columnKinds = nullptr) {
+  // (a chain per column: an alignment wider than the chains it is read against - another query's - would read past
+  // the map, and which garbage it read decided the rows kept)
+  if (chainOfColumn && (int)chainOfColumn->size() < parsed.length)
+    throw std::runtime_error("the alignment has " + std::to_string(parsed.length) + " columns and the chains " +
+                             std::to_string(chainOfColumn->size()) + ": it is not this sequence's alignment");
   struct Range { int chain, from, to; };
   std::vector<Range> ranges;
   for (int c = 0; c < parsed.length; ++c) {

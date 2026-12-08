@@ -1,6 +1,8 @@
-// The featuriser's data: reference conformers, element symbols, each family's conventions - generated from the
-// JavaScript it mirrors (tools/gen-native-featuriser-tables.mjs -> tables.inc).
+// The featuriser's data: reference conformers and element symbols (tables.inc), and each family's conventions as the
+// featuriser reads them (FamilyFlags, derived by dialect.h from dialects.inc - the one table - and variants.h).
 #pragma once
+#include <cctype>
+#include <initializer_list>
 #include <stdexcept>
 #include <map>
 #include <string>
@@ -15,8 +17,9 @@ struct ConformerAtom { int slot; const char* name; int element; double charge, x
 struct ConformerEntry { char code; int aatype; std::vector<ConformerAtom> internal, terminal; };
 
 // featuriserDialect(dialect) plus the dialect fields the exporter reads itself
-struct FamilyFlags {
-  const char* name;
+struct FamilyFlags {             // (dialect.h familyFlagsOf: each field from its dialects.inc row, by name)
+  std::string name;
+  std::string base;                 // a variant's family (variants.h), else empty
   bool symmetriseBonds, centreRefConformers, paddedAtomKeys, qblockAtomKeys;
   int dropTerminalAtoms;            // 0 keep, 1 drop (terminalAtoms: false), 2 the protein's only ("nucleic")
   int dedupeSelfMsa;                // -1 undefined, 0 false (duplicate the query row), 1 true
@@ -57,11 +60,13 @@ struct FamilyFlags {
   bool if2ProfileMsa;               // intellifold2: the profile over each chain's own sequences (msa-features.js)
   int templateModified;             // a template's modified residue: 0 parent, 1 unk_n, 2 drop_hit, 3 unk_restype
   bool templateAltlocFirst;         // boltz2, rf3: a template residue's first altloc
-  const char* constraintFamily;     // constraints.h: "boltz2", "chai1", or "" for a family trained on neither
+  std::string constraintFamily;     // constraints.h: "boltz2", "chai1", or "" for a family trained on neither
   bool protenixConformers;          // protenix2, mol1, opendde: standard residues on Protenix's CCD-cache conformers
   bool boltz2ConformerSets;         // boltz2: each residue's conformer drawn from Boltz-2's ten stored (the fold's seed)
   bool intellifold2Conformers;      // intellifold2: standard residues on its CCD cache's Computed conformer, uncentred
   bool canonicalSmilesNames;        // boltz2, intellifold2: a SMILES ligand's atoms named element + RDKit canonical rank (canon_rank.h)
+  bool emptyTemplateGapAll;         // opendde_v2 (OpenDDE 2.0.0): with no template anywhere, EVERY slot GAP - 1.1.0 gaps one
+  bool unknownMasked;               // opendde_v2: an unknown polymer residue a masked position - no MSA or template identity
 };
 // shared/af3/featurise/boltz2-conformers.js: a residue's stored atoms in Boltz-2's raw frame
 struct RawAtom { const char* name; double x, y, z; };
@@ -69,6 +74,7 @@ struct RawConformer { const char* residue; std::vector<RawAtom> atoms; };
 struct RawConformerSet { const char* residue; std::vector<std::vector<RawAtom>> sets; };
 
 #include "tables.inc"
+#include "dialect.h"
 
 // shared/af3/featurise/reference-conformers.js conformerFor / aatypeFor
 inline const ConformerEntry& proteinEntry(char code) {
@@ -93,13 +99,5 @@ inline int nucleicAatypeFor(const std::string& kind, char code) {
   return e ? e->aatype : -1;
 }
 
-// shared/af3/dialect.js dialectFor: an unknown name raises
-inline const FamilyFlags& familyFor(std::string model) {
-  for (auto& [alias, name] : familyAliases()) if (alias == model) { model = name; break; }
-  for (auto& f : familyFlags()) if (model == f.name) return f;
-  std::string known;
-  for (auto& f : familyFlags()) known += (known.empty() ? "" : ", ") + std::string(f.name);
-  throw std::runtime_error("no AF3 dialect for model \"" + model + "\"; known: " + known);
-}
 
 }  // namespace lf
