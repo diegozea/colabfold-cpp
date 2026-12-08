@@ -84,8 +84,9 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"esmc", "lm/esmc.bin.zst", ef2c4},             // (ESMFold2's ESM-C 6B: int8 as published, its only form)
     {"esmfold2", "esmfold2/esmfold2.bin.zst", ef2c4, "esmfold2/esmfold2.lm.npz"},
     {"esmfold2_fast", "esmfold2/esmfold2_fast.bin.zst", ef2c4, "esmfold2/esmfold2_fast.lm.npz"},
-    {"esmfold2_1", "esmfold2/esmfold2_1.bin.zst", ef21, "esmfold2/esmfold2_1.lm.npz"},
-    {"esmfold2_1_fast", "esmfold2/esmfold2_1_fast.bin.zst", ef21, "esmfold2/esmfold2_1_fast.lm.npz"},
+    // (ESMFold2.1: int8 as the AF3 lineage's are - 225 and 181 MB against 868 and 698 float32 - decoded on the device)
+    {"esmfold2_1", "esmfold2/esmfold2_1.int8.bin.zst", ef21, "esmfold2/esmfold2_1.lm.npz"},
+    {"esmfold2_1_fast", "esmfold2/esmfold2_1_fast.int8.bin.zst", ef21, "esmfold2/esmfold2_1_fast.lm.npz"},
     // BioEmu2 (microsoft/bioemu2-preview, MIT; bioemu2): int8 at the commit that published it
     {"bioemu2", "bioemu2/bioemu2.int8.bin.zst", "cd1c01aa9a963a5e4e45782f456680b299c63fcb"},
   };
@@ -210,9 +211,20 @@ inline std::string blob(const std::string& root, const std::string& name) {
   makeDirs(dest);
   Lock lock(dest);
   if (current()) return dest;
-  for (const std::string& old : {path, companion}) {
+  // what goes before a fetch: this blob and its companion, and EVERY other *.bin.zst the directory holds - a re-pin
+  // may change the file's NAME (esmfold2_1.bin.zst -> esmfold2_1.int8.bin.zst), and a directory left holding two
+  // blobs is one the loader refuses (findBlob: "more than one *.bin.zst")
+  std::vector<std::string> stale = {path, companion};
+  if (DIR* d = opendir(dest.c_str())) {
+    while (dirent* e = readdir(d)) {
+      std::string n = e->d_name;
+      if (n.size() > 8 && !n.compare(n.size() - 8, 8, ".bin.zst") && dest + "/" + n != path) stale.push_back(dest + "/" + n);
+    }
+    closedir(d);
+  }
+  for (const std::string& old : stale) {
     if (old.empty() || !exists(old)) continue;
-    if (old == path) { printf("  %s: af3-any-model's blob has a newer revision; fetching it afresh\n", name.c_str()); fflush(stdout); }
+    if (old == path || old != companion) { printf("  %s: af3-any-model's blob has a newer revision; fetching it afresh\n", name.c_str()); fflush(stdout); }
     // (and the old one's decompressed shards go with it: the loader reads <file>.raw/ once it has a `done`)
     std::string raw = old + ".raw";
     if (DIR* d = opendir(raw.c_str())) {
