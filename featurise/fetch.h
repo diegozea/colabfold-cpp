@@ -127,7 +127,14 @@ inline void download(const std::string& url, const std::string& path, const std:
   std::string part = path + ".part";
   std::string command = "curl -s -f -L" + search::CURL_AGENT + " --retry 3 --max-time 3600" + (range.empty() ? "" : " -r " + range) +
                         " -o " + search::shellQuote(part) + " " + search::shellQuote(url);
-  if (system(command.c_str()) != 0) { std::remove(part.c_str()); throw std::runtime_error("could not download " + url); }
+  // 🔴 FOUR ATTEMPTS, NOT ONE: curl's --retry retries a timeout or a 5xx, not a connection dropped mid-transfer - and
+  // ESM-C 6B is 5.5 GB in eight ranges of ~680 MB, one of which failed on a Colab T4's first fetch, failing the fold
+  for (int attempt = 0;; ++attempt) {
+    if (system(command.c_str()) == 0) break;
+    std::remove(part.c_str());
+    if (attempt == 3) throw std::runtime_error("could not download " + url);
+    std::this_thread::sleep_for(std::chrono::seconds(2 << attempt));
+  }
   if (rename(part.c_str(), path.c_str()) != 0) throw std::runtime_error("cannot rename " + part);
 }
 
