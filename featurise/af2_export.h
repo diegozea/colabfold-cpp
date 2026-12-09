@@ -5,7 +5,7 @@
 //
 //   af2-featurise <out dir> (--bundle=<page bundle dir> | --weights=<export dir>) (--job=<AF3 job> | --sequence=A:B)
 //                 [--a3m=<one or one a chain> [--paired-a3m=...] | --search] [--recycles=3] [--max-msa=512]
-//                 [--max-extra=1024] [--seed=0] [--msa-mask=0.15] [--template-pad=gap|zero] [--template=<file>:<chain>[@<chain>][+...]] [--template-search-chains=]
+//                 [--max-extra=1024] [--seed=0] [--msa-mask=0.15] [--template-pad=zero|gap] [--template=<file>:<chain>[@<chain>][+...]] [--template-search-chains=]
 #pragma once
 #include <array>
 #include <algorithm>
@@ -446,7 +446,7 @@ inline Af2Export exportAf2(const Args& args) {
   // best hit for each listed chain, in the same slot
   auto specs = splitNonEmpty(args.option("template"), ',');
   auto searchChains = splitNonEmpty(args.option("template-search-chains"), ',');
-  const std::string templatePad = args.option("template-pad", "gap");
+  const std::string templatePad = args.option("template-pad", "zero");
   if (templatePad != "gap" && templatePad != "zero") throw std::runtime_error("--template-pad is gap or zero, not " + templatePad);
   if (!searchChains.empty() && !searched) throw std::runtime_error("--template-search-chains needs --search: the hits come from that search");
   if (specs.size() > 1) throw std::runtime_error("AlphaFold 2 takes one template slot: join its parts with '+'");
@@ -514,8 +514,8 @@ inline Af2Export exportAf2(const Args& args) {
       built.push_back(buildTemplate(bo));
     }
     TemplateSlot slot = built.size() == 1 ? built[0].slot : mergeAtom37Templates(built, L);
-    // --template-pad=zero: a chain the slot does not cover as AlphaFold-Multimer's own pipeline pads it
-    // (msa_pairing._pad_templates: zeros, so restype 0), where ColabFold's mock template - the default, the page's - is gaps
+    // a chain the slot does not cover is restype 0, as AlphaFold-Multimer's own pipeline pads it (msa_pairing._pad_templates)
+    // and as ColabFold's all-alanine mock template has it; --template-pad=gap leaves it gaps, as the page does
     if (templatePad == "zero" && isMultimer) {
       for (size_t at = 0; at < chains.size(); ++at)
         if (!taken.count((int)at)) std::fill(slot.aatype.begin() + offsets[at], slot.aatype.begin() + offsets[at] + (long)chains[at].size(), 0);
