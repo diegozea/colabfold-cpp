@@ -56,6 +56,8 @@ struct FeaturiseOptions {
   bool modifiedLeavingAtEnds = false;             // openbind0: a modified residue's CCD leaving atoms at the chain ends too
   bool modifiedNucleotideKeepsOp3 = false;        // intellifold2, chai1: a modified nucleotide keeps its OP3 mid-chain
   bool modifiedProteinLetter = false;             // intellifold2: a modified residue's restype its CCD one-letter code (protein table)
+  bool ccdRestype = false;                        // Protenix/Mol-1/OpenDDE: a modified residue's restype from its CCD type and one-letter code
+  bool ccdLigandBackboneBonds = false;            // Protenix/Mol-1/OpenDDE: a CCD non-polymer component (an ACE cap) in a chain keeps its declared links
   bool unresolvedLeavingAtoms = false;            // chai1: a ligand's leaving group at a declared bond a token it does not place
   bool ligandMsaUnk = false;                      // boltz2: a ligand token's MSA query row the protein UNK, not the gap
   bool proteinOnlyMsa = false, zeroDeletions = false, profileOverAllRows = false;   // boltz2 (rf3: the first): featurise.js
@@ -203,6 +205,18 @@ inline int proteinLetterAatype(const std::string& letter) {
   static const std::string letters = "ARNDCQEGHILKMFPSTWYV";
   size_t at = letter.size() == 1 ? letters.find(letter[0]) : std::string::npos;
   return at == std::string::npos ? 20 : (int)at;
+}
+// Protenix add_cano_seq_resname: the component's own CCD type and one-letter code, not its typed parent
+// (PCA is Q, despite its GLU parent) - protenix/data/core/parser.py:2789-2830, mol_type from _chem_comp.type
+// (protenix/data/ccd.py get_mol_type)
+inline int ccdRestype(const Component& c) {
+  if (c.type.find("PEPTIDE") != std::string::npos && c.type != "PEPTIDE-LIKE")
+    return proteinLetterAatype(c.oneLetter);
+  std::string kind = c.type.find("DNA") != std::string::npos ? "dna"
+                   : c.type.find("RNA") != std::string::npos ? "rna" : "";
+  if (kind.empty()) return UNK_AATYPE;
+  int a = c.oneLetter.size() == 1 ? nucleicAatypeFor(kind, c.oneLetter[0]) : -1;
+  return a < 0 ? 30 : a;
 }
 inline Component withoutAtoms(const Component& l, const std::set<int>& drop) {
   if (drop.empty()) return l;
@@ -567,6 +581,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (size_t atom = 0; atom < M.atoms.size(); ++atom) {
       const CompAtom& s = M.atoms[atom];
       setToken(token, M.standard ? parentAatype(R.kind, R.code)
+                      : o.ccdRestype ? ccdRestype(M)
                       : o.modifiedProteinLetter ? proteinLetterAatype(M.oneLetter)
                       : o.atomizedUnknownRestype == 2 || o.atomizedUnknownRestype == 4 || ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3) && R.kind == "protein") ? UNK_AATYPE
                       : o.atomizedUnknownRestype == 3 ? 30 : parentAatype(R.kind, R.code),
@@ -698,6 +713,17 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     for (auto& s : b.modifiedSpans) if (s.residue == global && !s.standard) return true;   // (rf3's atomised standard one is not)
     return false;
   };
+  // Protenix types each residue's atoms by its CCD _chem_comp.type, so a NON-POLYMER cap such as ACE inside a protein
+  // chain is a LIGAND, and its link to the chain a polymer-ligand bond the bond feature keeps
+  // (protenix/data/core/parser.py:2545-2570; featurizer.py:483-498)
+  auto isCcdLigandEnd = [&](const BondEnd& e) {
+    if (isLigandEnd(e)) return true;
+    int global = e.residue - 1;
+    for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
+    const auto& kind = residues[global].modification.type;
+    return !kind.empty() && kind.find("PEPTIDE") == std::string::npos &&
+           kind.find("DNA") == std::string::npos && kind.find("RNA") == std::string::npos;
+  };
   for (size_t i = 0; i < o.bonds.size(); ++i) {
     std::string where = "bond " + std::to_string(i + 1);
     const BondEnd &f = o.bonds[i].from, &t = o.bonds[i].to;
@@ -710,6 +736,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     bool added;
     if (fl && tl) added = false;
     else if (fl || tl) added = o.declaredPolymerBonds != 0 && isModifiedEnd(fl ? t : f);   // (AF3's own; a rule adds it both ways)
+    else if (o.ccdLigandBackboneBonds && (isCcdLigandEnd(f) || isCcdLigandEnd(t))) added = true;
     else if (o.declaredPolymerBonds == 1) added = true;
     else if (o.declaredPolymerBonds == 2 && !(f.asym == t.asym && std::abs(f.residue - t.residue) <= 1)) added = true;
     else if (o.declaredPolymerBonds == 3 && (isModifiedEnd(f) || isModifiedEnd(t))) added = true;   // (rf3: from a modified residue)
@@ -983,7 +1010,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
   std::vector<int> queryRow = b.aatype;
-  if ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3 || o.atomizedUnknownRestype == 4) && !o.atomizedUnknownMsa)
+  // (ccdRestype changes the token's restype, not the alignment: the query row keeps the chain's own residue)
+  if (o.ccdRestype || ((o.atomizedUnknownRestype == 1 || o.atomizedUnknownRestype == 3 || o.atomizedUnknownRestype == 4) && !o.atomizedUnknownMsa))
     for (auto& span : b.modifiedSpans) {
       // (genuine Boltz-2's one-token residue reads the protein unknown in the query row: featurise.js)
       int parent = span.oneToken ? UNK_AATYPE : parentAatype(residues[span.residue].kind, residues[span.residue].code);
