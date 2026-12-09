@@ -5,7 +5,8 @@
 // 🔴 THE PAGE'S SUBSET, LINE FOR LINE, NOT A YAML LIBRARY. Upstream reads its specs with PyYAML,
 // and the page with this subset; a spec both ports read must mean one thing on both, so this
 // follows the page's reader exactly - including where the subset stops - and gate.py holds the
-// two to the same featurised bytes on a YAML job.
+// two to the same featurised bytes on a YAML job. The page's reader still needs three changes made
+// here: a list at its key's own indent, a leading `---`, and the refusal of a line left unread.
 #pragma once
 #include "../../featurise/json.h"
 #include <string>
@@ -215,7 +216,7 @@ class Reader {
     for (size_t i = 0; i < raw.size(); ++i) {
       string cleaned = stripComment(raw[i]);
       while (!cleaned.empty() && isspace((unsigned char)cleaned.back())) cleaned.pop_back();
-      if (trimmed(cleaned).empty()) continue;
+      if (trimmed(cleaned).empty() || (lines_.empty() && cleaned == "---")) continue;
       size_t indent = 0;
       while (indent < cleaned.size() && cleaned[indent] == ' ') ++indent;
       string content = cleaned.substr(indent);
@@ -229,6 +230,8 @@ class Reader {
   }
   Json parse() {
     Json v = block(0);
+    // A line left over is past the subset (an anchor, a wrapped scalar): refused, not dropped with all after it.
+    if (pos_ < lines_.size()) throw std::runtime_error("Unsupported YAML at: " + lines_[pos_].content);
     return v.kind == Json::Null && lines_.empty() ? object() : (v.kind == Json::Null ? object() : v);
   }
 
@@ -271,14 +274,16 @@ class Reader {
     }
     Json obj = object();
     const size_t mapIndent = lines_[pos_].indent;
-    while (pos_ < lines_.size() && lines_[pos_].indent == mapIndent && lines_[pos_].content[0] != '-') {
+    while (pos_ < lines_.size() && lines_[pos_].indent == mapIndent && !isItem(lines_[pos_].content)) {
       const string line = lines_[pos_].content;
       const long c = topLevelColon(line);
       if (c < 0) throw std::runtime_error("Invalid YAML mapping line: " + line);
       const string k = keyText(scalar(line.substr(0, (size_t)c)));
       const string v = trimmed(line.substr((size_t)c + 1));
       ++pos_;
-      put(obj, k, v.empty() ? block(mapIndent + 1) : valueOf(v));
+      // A list may sit at its key's own indent, which is how PyYAML writes one.
+      const bool list = pos_ < lines_.size() && isItem(lines_[pos_].content);
+      put(obj, k, v.empty() ? block(list ? mapIndent : mapIndent + 1) : valueOf(v));
     }
     return obj;
   }
