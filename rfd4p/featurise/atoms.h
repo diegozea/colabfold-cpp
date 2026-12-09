@@ -539,8 +539,8 @@ inline void realizeExpandableSegments(AtomArray& a, PipelineRng& prng,
     for (const cif::Bond& b : a.bonds) {
       const int other = b.u == idx ? b.v : (b.v == idx ? b.u : -1);
       if (other < 0) continue;
-      if (other < idx) prevNeighbour = other;
-      else nextNeighbour = other;
+      if (other < idx) prevNeighbour = std::max(prevNeighbour, other);   // (the nearest on each side)
+      else if (nextNeighbour == -1 || other < nextNeighbour) nextNeighbour = other;
     }
     const int baseResId = a.site.resId[idx];
     const string chainIid =
@@ -584,7 +584,16 @@ inline void realizeExpandableSegments(AtomArray& a, PipelineRng& prng,
       }
       parts.push_back(std::move(suffix));
     }
+    // `slice` drops a bond that spans the sentinel (a ring closure, a covalent ligand) or ends on it.
+    // Upstream keeps both kinds, the second on the first new residue.
+    vector<cif::Bond> kept;
+    for (const cif::Bond& b : a.bonds) {
+      const int u = std::min(b.u, b.v), v = std::max(b.u, b.v);
+      const bool endsOnIt = (u == idx && v != nextNeighbour) || (v == idx && u != prevNeighbour);
+      if ((u < idx && v > idx) || (endsOnIt && segLen > 0)) kept.push_back({u, v > idx ? v + segLen - 1 : v, b.type});
+    }
     a = parts.empty() ? slice(a, 0, 0) : concat(parts);
+    a.bonds.insert(a.bonds.end(), kept.begin(), kept.end());
 
     if (segLen > 0) {
       if (prevNeighbour != -1) a.bonds.push_back({prevNeighbour, idx, tables::BT_SINGLE});
