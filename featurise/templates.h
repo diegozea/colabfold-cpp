@@ -832,7 +832,15 @@ inline FusedRows protenixRows(const TemplateSlot& t, const std::vector<float>& m
     size_t pair = (size_t)i * tokens + j;
     if (g->bin[pair] >= 0) row[g->bin[pair]] = 1;
     row[distogramBins] = g->pseudoBetaMask2d[pair];
-    int ci = (*aatype)[j], cj = (*aatype)[i];
+    // a_proj one-hots the vendor's 32-class order (protenix/data/constants.py:315 STD_RESIDUES_WITH_GAP: RNA A G C U N
+    // 21-25, DNA DA DG DC DT DN 26-30, GAP 31); a TemplateSlot holds the 31-class order with GAP 21, A G C U 22-25,
+    // DA..DT 26-29, N 30
+    static constexpr int vendorRestype[] = {
+      0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+      31, 21, 22, 23, 24, 26, 27, 28, 29, 25
+    };
+    auto mapped = [&](int code) { return code >= 0 && code < 31 ? vendorRestype[code] : -1; };
+    int ci = mapped((*aatype)[j]), cj = mapped((*aatype)[i]);
     if (ci >= 0 && ci < restypes) row[restypeI + ci] = 1;
     if (cj >= 0 && cj < restypes) row[restypeJ + cj] = 1;
     for (int x = 0; x < 3; ++x) row[vectorAt + x] = g->unitVector[pair * 3 + x];
