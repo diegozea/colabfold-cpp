@@ -9,7 +9,7 @@
 //               first and zero-pads the rest. With a real template both pad the rest with 0. And an unknown
 //               polymer residue (UNK, N, DN) is a masked design position (data/design/model_view.py): every MSA row
 //               GAP there but the query's, its profile from that, no deletions, no template atoms, a template's
-//               restype UNK at a protein one (af3_export.h unknownMaskedTokens).
+//               restype UNK at a protein one (af3_export.h unknownMaskedTokens), which keeps the backbone's atoms alone.
 //   helico      Helico (Open-Athena/helico, Apache-2.0): Protenix v1.0.0's network - c_z 128, its template stack's
 //               triangle multiplication 128 wide on a 64-channel pair and four heads (read off the blob's shapes) -
 //               plus a three-state contact table added into z_init (contact_conditioning/weights: 0 unknown, 1 no
@@ -32,7 +32,7 @@ struct FamilyVariant {
 
 inline const std::vector<FamilyVariant>& familyVariants() {
   static const std::vector<FamilyVariant> v = {
-      {"opendde_v2", "opendde", {{"emptyTemplateGapAll", "true"}, {"unknownMasked", "true"}}},
+      {"opendde_v2", "opendde", {{"emptyTemplateGapAll", "true"}, {"unknownMasked", "true"}, {"ccdUnknownResidue", "false"}}},
       {"helico", "protenix2", {{"msaFree", "true"}, {"protenixConformers", "false"}, {"translateConformers", "false"}, {"ccdIdealConformers", "true"},
                               {"recycleMcDropout", "null"}, {"recycleMcDropoutOdds", "null"}}},
   };

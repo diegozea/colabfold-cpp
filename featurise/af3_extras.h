@@ -18,7 +18,7 @@ inline std::vector<int> af3ContactClasses(const Batch& b) {
   std::vector<int> classes(b.tokens, 22);
   for (int t = 0; t < b.tokens; ++t) {
     int restype = b.aatype[t];
-    if (restype >= 22) classes[t] = 0;
+    if (restype >= 22 || b.isDna[t] || b.isRna[t]) classes[t] = 0;   // (a modified base may be typed UNK)
     else if (restype < 20) classes[t] = 2 + restype;
   }
   for (auto& s : b.ligandSpans)
@@ -26,8 +26,35 @@ inline std::vector<int> af3ContactClasses(const Batch& b) {
   return classes;
 }
 
+// The letter chai-lab gives ESM2 for a non-standard residue code (chai_lab 0.6.1 data/parsing/structure/sequence.py:55-72
+// _get_protein_only_residue_token, reached from all_atom_entity_data.py:84-87 `sequence` and embeddings/esm.py:141-156):
+// gemmi's tabulated one-letter code, upper-cased, when it is one of the twenty - and X for every code gemmi does not
+// tabulate (HY3, ...), however the CCD names its parent. Every such code in the CCD (48,965 entries, ~/common/components.cif)
+// run through that function under gemmi 0.6.5 (chai-lab's pin, gemmi~=0.6.3); the twenty standard codes are not listed
+inline const std::map<std::string, char>& chaiEsmLetters() {
+  static const std::map<std::string, char> m = {
+    {"0AF", 'W'}, {"0TD", 'D'}, {"1MA", 'A'}, {"1MG", 'G'}, {"2MA", 'A'}, {"2MG", 'G'}, {"4OC", 'C'}, {"5CM", 'C'},
+    {"6MZ", 'A'}, {"7MG", 'G'}, {"8OG", 'G'}, {"A", 'A'}, {"ABA", 'A'}, {"AGM", 'R'}, {"AIB", 'A'}, {"ALC", 'A'},
+    {"ALY", 'K'}, {"B3E", 'E'}, {"BFD", 'D'}, {"BMT", 'T'}, {"C", 'C'}, {"CAF", 'C'}, {"CAS", 'C'}, {"CBR", 'C'},
+    {"CCC", 'C'}, {"CGU", 'E'}, {"CIR", 'R'}, {"CME", 'C'}, {"CR2", 'G'}, {"CR8", 'H'}, {"CRF", 'T'}, {"CRO", 'T'},
+    {"CRQ", 'Q'}, {"CSD", 'C'}, {"CSH", 'S'}, {"CSO", 'C'}, {"CSS", 'C'}, {"CSX", 'C'}, {"CXM", 'M'}, {"DA", 'A'},
+    {"DAB", 'A'}, {"DAL", 'A'}, {"DAR", 'R'}, {"DAS", 'D'}, {"DC", 'C'}, {"DCY", 'C'}, {"DG", 'G'}, {"DGL", 'E'},
+    {"DGN", 'Q'}, {"DHA", 'S'}, {"DHI", 'H'}, {"DI", 'I'}, {"DIL", 'I'}, {"DLE", 'L'}, {"DLY", 'K'}, {"DN", 'N'},
+    {"DOC", 'C'}, {"DPN", 'F'}, {"DPR", 'P'}, {"DSG", 'N'}, {"DSN", 'S'}, {"DT", 'T'}, {"DTH", 'T'}, {"DTR", 'W'},
+    {"DTY", 'Y'}, {"DVA", 'V'}, {"FGA", 'E'}, {"FME", 'M'}, {"FVA", 'V'}, {"G", 'G'}, {"GDP", 'G'}, {"GHP", 'G'},
+    {"GL3", 'G'}, {"GYS", 'S'}, {"HIC", 'H'}, {"HYP", 'P'}, {"I", 'I'}, {"IAS", 'D'}, {"KCX", 'K'}, {"KPI", 'K'},
+    {"LLP", 'K'}, {"M2G", 'G'}, {"M3L", 'K'}, {"MA6", 'A'}, {"MAA", 'A'}, {"MDO", 'A'}, {"MEA", 'F'}, {"MED", 'M'},
+    {"MEN", 'N'}, {"MEQ", 'Q'}, {"MHO", 'M'}, {"MHS", 'H'}, {"MIA", 'A'}, {"MK8", 'L'}, {"MLE", 'L'}, {"MLY", 'K'},
+    {"MLZ", 'K'}, {"MSE", 'M'}, {"MVA", 'V'}, {"N", 'N'}, {"NEP", 'H'}, {"NLE", 'L'}, {"NRQ", 'M'}, {"OAS", 'S'},
+    {"OCS", 'C'}, {"OMC", 'C'}, {"OMG", 'G'}, {"OMY", 'Y'}, {"ORN", 'A'}, {"PCA", 'E'}, {"PHD", 'D'}, {"PHI", 'F'},
+    {"PHL", 'F'}, {"PTR", 'Y'}, {"SAC", 'S'}, {"SAR", 'G'}, {"SCH", 'C'}, {"SCY", 'C'}, {"SEP", 'S'}, {"SMC", 'C'},
+    {"SME", 'M'}, {"SNC", 'C'}, {"SNN", 'N'}, {"TOX", 'W'}, {"TPO", 'T'}, {"TPQ", 'Y'}, {"TRQ", 'W'}, {"TRY", 'W'},
+    {"TYS", 'Y'}, {"YCM", 'C'}};
+  return m;
+}
+
 // esm2Inputs: each protein chain's [BOS, residues, EOS] in ESM2's vocabulary, and each token's row (-1: none)
-inline void addEsm2Inputs(Entries& e, const Batch& b) {
+inline void addEsm2Inputs(Entries& e, const Batch& b, const FeaturiseOptions& o) {
   static const std::string LETTERS = "ARNDCQEGHILKMFPSTWYV";
   static const std::map<char, int> VOCAB = {{'L', 4}, {'A', 5}, {'G', 6}, {'V', 7}, {'S', 8}, {'E', 9}, {'R', 10},
     {'T', 11}, {'I', 12}, {'D', 13}, {'P', 14}, {'K', 15}, {'Q', 16}, {'N', 17}, {'F', 18}, {'Y', 19}, {'M', 20},
@@ -48,6 +75,13 @@ inline void addEsm2Inputs(Entries& e, const Batch& b) {
     if (residues.empty()) continue;
     ids.push_back(0);
     for (int r : residues) {
+      // (a modified residue's restype is unknown, but ESM2 reads the letter chai-lab's gemmi table gives its code: S for SEP,
+      // X for a cap and for every code gemmi does not tabulate)
+      for (auto& m : o.modifications)
+        if (m.chain == chain && m.position == r - residues[0] + 1) {
+          auto it = chaiEsmLetters().find(m.component.code);
+          letterOf[r] = it == chaiEsmLetters().end() ? 'X' : it->second;
+        }
       auto l = letterOf.find(r);
       ids.push_back(VOCAB.at(l == letterOf.end() ? 'X' : l->second));
       rowOfResidue[r] = row++;
@@ -204,9 +238,10 @@ inline void addStructural(Entries& e, const Batch& b) {
   s.residueOfToken = take(b.residueOfToken);
   s.seqMask.resize(n);
   for (int i = 0; i < n; ++i) s.seqMask[i] = b.seqMask[L.parent[i]];
+  // the residue batch's atom windows: OpenDDE cuts them once, zero-padded, on the residues' atom order (OXT last)
   std::vector<int> realAtoms;
-  for (int i = 0; i < size; ++i) if (s.refMask[i] != 0) realAtoms.push_back(i);
-  atomGathers(s, realAtoms, L.pseudoBetaSlot, false, false);
+  for (int slot : L.residueAtomGather) if (slot >= 0) realAtoms.push_back(slot);
+  atomGathers(s, realAtoms, L.pseudoBetaSlot, true, false);
   std::vector<float> bondMatrix((size_t)n * n, 0);
   if (b.hasBonds) {
     for (int i = 0; i < n; ++i)

@@ -74,9 +74,14 @@ inline bioemu2::Template smilesTemplate(const std::string& smiles) {
   t.element = trip.bioemu2.element;
   t.charge.assign(trip.bioemu2.charge.begin(), trip.bioemu2.charge.end());   // (the template keeps charges as doubles)
   std::vector<const CompAtom*> placed;
+  // (the round trip's order counts a [H] that RDKit keeps, as in [H]/N=C, which the component has merged)
+  std::vector<int> componentAtom;
+  int at = 0;
+  for (auto& a : chem::parseSmiles(smiles, true).atoms)
+    componentAtom.push_back(at < (int)c.atoms.size() && c.atoms[at].element == a.element ? at++ : -1);
   for (size_t i = 0, k = 0; i < trip.atoms.size(); ++i) {
     if (trip.atoms[i].element == 1) continue;
-    const int from = trip.order[i];
+    const int from = trip.order[i] < 0 ? -1 : componentAtom[trip.order[i]];
     if (from < 0 || from >= (int)c.atoms.size() || c.atoms[from].element != trip.bioemu2.element[k])
       throw std::runtime_error("BioEmu2: SMILES " + smiles + ": the InChI round trip's atom " + std::to_string(i) +
                                " has no matching SMILES atom");
@@ -220,8 +225,11 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     }
     json = parseJson(text + "]}");
   }
-  bioemu2::Job job = bioemu2::jobFromAf3Json(json);
-  std::string mode = args.option("mode", "structure");
+  bioemu2::Job job = bioemu2::jobFromAf3Json(json, !args.option("a3m").empty(), !args.option("paired-a3m").empty());
+  // (--propagate-from implies equilibrium mode)
+  const bool propagating = !args.option("propagate-from").empty();
+  std::string mode = args.option("mode", propagating ? "equilibrium" : "structure");
+  if (propagating && mode != "equilibrium") throw std::runtime_error("--propagate-from samples in equilibrium mode, not --mode=" + mode);
   if (mode != "structure" && mode != "equilibrium") throw std::runtime_error("--mode=" + mode + ": structure or equilibrium");
 
   // the components: the job's userCCD, the fixtures, a local dictionary (--ccd), else the per-component cache / RCSB
@@ -277,11 +285,15 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
   std::vector<std::string> unpaired, paired;
   bool haveUnpaired = alignmentsOf(args.option("a3m"), unpaired);
   bool havePaired = alignmentsOf(args.option("paired-a3m"), paired);
+  if (havePaired && !haveUnpaired) throw std::runtime_error("--paired-a3m needs --a3m beside it");
   if (haveUnpaired) {
     bool merged = splitNonEmpty(args.option("a3m"), ',').size() == 1;
     std::map<std::string, size_t> bySequence;
-    for (size_t at = 0; at < proteins.size(); ++at) bySequence[upper(proteins[at]->sequence)] = at;
+    for (size_t at = 0; at < proteins.size(); ++at)     // (a homomer's alignment may be one copy wide: the later pieces are empty)
+      if (!bioemu2::detail::a3mRows(unpaired[at]).empty()) bySequence[upper(proteins[at]->sequence)] = at;
     for (size_t at = 0; at < proteins.size(); ++at) {
+      if (merged && !bySequence.count(upper(proteins[at]->sequence)))
+        throw std::runtime_error("the merged alignment has no columns for chain " + proteins[at]->id);
       size_t from = merged ? bySequence[upper(proteins[at]->sequence)] : at;
       proteins[at]->hasUnpaired = true;
       proteins[at]->unpairedMsa = unpaired[from];

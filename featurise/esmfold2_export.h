@@ -54,6 +54,9 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     if (job.hasAlignments && args.option("a3m").empty())
       throw std::runtime_error("the job's own alignments are AlphaFold 3's - fold it with cf-af3, or name an alignment with --a3m");
     request = expandEntities(job.entities);
+    checkConstraints(request.constraints, "esmfold2", "ESMFold2");
+    for (auto& t : request.templates)
+      if (t.second.kind == "upload") throw std::runtime_error("ESMFold2 takes no template; this job has one");
     haveJob = true;
     sequence = request.sequence;
     kinds.clear();
@@ -82,19 +85,19 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     }
   }
   for (auto& spec : splitNonEmpty(args.option("modify"), ',')) {
-    auto parts = splitOn(spec, '@');
-    o.modifications.push_back({parts.size() > 2 ? (int)jsNumberOf(parts[2]) : 0, (int)jsNumberOf(parts.size() > 1 ? parts[1] : ""),
-                               components.get(parts[0])});
+    const ChainModification m = modifySpec(spec, sequence);
+    o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
   if (!kinds.empty()) o.chainKinds = splitOn(kinds, ',');
   if (haveJob) o.bonds = request.bonds;
   // featuriseForEsmfold2: AF3's featuriser with no terminal atoms, symmetric bonds and an atomised residue bonded in
   o.terminalAtoms = 1;
   o.symmetriseBonds = true;
+  o.declaredPolymerBonds = 1;        // (esm's compute_token_bonds adds every declared bond, polymer-polymer too)
   o.keepLigandLeavingAtoms = true;   // (featuriseForEsmfold2: an unbonded glycan keeps its O1)
   o.declaredBondLeavingAtoms = true; // (...and the leaving group at a declared bond goes)
   o.modifiedTerminalLast = true;     // (a modified residue's leaving atoms kept only as the chain's last)
-  o.atomizedBackboneBonds = 1;
+  o.atomizedBackboneBonds = 3;       // (esm links an atomised amino acid to its neighbours, not an atomised nucleotide)
   o.esmfold2Conformers = true;      // (every standard residue on biohub's ccd.pkl Computed conformer, raw)
   o.hasUnpairedFrom = false;
   Batch b = featuriseProtein(sequence, o);
@@ -268,7 +271,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       for (auto& record : records) {
         size_t nl = record.find('\n');
         std::string seq;
-        if (nl != std::string::npos) for (char c : record.substr(nl + 1)) if (!std::isspace((unsigned char)c)) seq += c;
+        if (nl != std::string::npos) for (char c : record.substr(nl + 1)) if (c && !std::isspace((unsigned char)c)) seq += c;   // (MMseqs2 ends its A3M with a NUL)
         std::vector<int> r;
         std::vector<double> d;
         int ins = 0;
@@ -294,11 +297,13 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     std::map<int, Msa> chainMsa;
     size_t proteinAt = 0;
     for (size_t c = 0; c < chainSeqs.size(); ++c) {
-      if (c >= chainKinds.size() || chainKinds[c] != "protein") continue;
+      if (c < chainKinds.size() && chainKinds[c] != "protein") continue;
       std::string path = proteinAt < a3ms.size() ? a3ms[proteinAt] : "";
       ++proteinAt;
       Msa m;
+      const size_t twin = std::find(chainSeqs.begin(), chainSeqs.end(), chainSeqs[c]) - chainSeqs.begin();
       if (!path.empty()) m = parse(readFile(path));
+      else if (proteinAt > a3ms.size() && chainMsa.count((int)twin)) m = chainMsa[(int)twin];   // (esm gives every copy its entry's)
       else {
         std::vector<int> r;
         for (char ch : chainSeqs[c]) r.push_back(code(ch));

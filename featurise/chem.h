@@ -76,6 +76,8 @@ struct Bond {
   bool hasGeometryOrder = false;
   double geometryOrder = 0;
   double geo() const { return hasGeometryOrder ? geometryOrder : order; }
+  int side[2] = {0, 0};        // how the direction marks have it leave its two ends: 1 up, -1 down, 0 unmarked
+  int sideAt(int atom) const { return side[atom != from]; }
 };
 struct Graph {
   std::vector<Atom> atoms;
@@ -124,7 +126,7 @@ inline void kekulize(Graph& g) {
       if (b.order == 1.5) { used += 1; ++aromaticNeighbours; }
       else used += b.order;
     }
-    used += info.bracket ? (info.hasHydrogens ? info.hydrogens : 0) : 0;
+    used += info.hasHydrogens ? info.hydrogens : 0;
     double target = v->second + (info.symbol == "B" ? -info.charge : info.charge);
     if (used < target && aromaticNeighbours > 0) needsDouble.push_back(atom);
   }
@@ -450,6 +452,14 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
   if (pending != 0) fail("a bond symbol at the end");
   if (g.atoms.empty()) throw std::runtime_error("no atoms in \"" + smiles + "\"");
 
+  // the direction marks as sides, before a [H] that carries one is merged: an atom's other bond leaves the other way
+  for (const Bond& marked : g.bonds) {
+    if (marked.direction == 0) continue;
+    for (int atom : {marked.from, marked.to}) {
+      int up = (marked.direction == '/') == (atom == marked.from) ? 1 : -1;
+      for (int e : g.writtenNeighbours[atom]) g.bonds[e].side[atom != g.bonds[e].from] = &g.bonds[e] == &marked ? up : -up;
+    }
+  }
   // mergeExplicitHydrogens: a [H] with one non-hydrogen neighbour folds into its count
   {
     auto lists = adjacency(g);
@@ -468,6 +478,10 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
           for (auto& st : lists[host]) if (g.bonds[st.bond].order == 2) definesStereo = true;
         if (definesStereo) continue;
       }
+      if (const Bond& own = g.bonds[lists[index][0].bond]; own.direction != 0)   // its / or \ passes to the host's other single bond
+        for (auto& st : lists[host])
+          if (Bond& other = g.bonds[st.bond]; other.order == 1 && other.direction == 0)
+            other.direction = (own.direction == '/') == ((own.from == host) != (other.from == host)) ? '/' : '\\';
       g.atoms[host].hydrogens = (g.atoms[host].hasHydrogens ? g.atoms[host].hydrogens : 0) + 1;
       g.atoms[host].hasHydrogens = true;
       drop[index] = 1;
@@ -506,15 +520,15 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
     for (auto& b : g.bonds) { order[b.from] += b.order; order[b.to] += b.order; }
     for (size_t i = 0; i < g.atoms.size(); ++i) {
       Atom& a = g.atoms[i];
-      if (a.hasHydrogens) continue;
+      if (a.bracket) continue;       // (an unbracketed atom is filled up beyond any [H] merged into it)
       a.hasHydrogens = true;
       auto v = IMPLICIT.find(a.symbol);
       if (v == IMPLICIT.end()) { a.hydrogens = 0; continue; }
-      double used = std::ceil(order[i] - 1e-9);
+      double used = std::ceil(order[i] - 1e-9) + a.hydrogens;
       int shift = a.symbol == "B" ? -a.charge : a.charge;
       int target = INT32_MIN;
       for (int valence : v->second) if (valence + shift >= used) { target = valence; break; }
-      a.hydrogens = target == INT32_MIN ? 0 : (int)jmax(0, target + shift - used);
+      a.hydrogens += target == INT32_MIN ? 0 : (int)jmax(0, target + shift - used);
     }
   }
   delocalizeCharges(g);
@@ -698,6 +712,13 @@ inline std::vector<Centre> chiralCentres(const Graph& g) {
     std::vector<int> order;
     if (!writtenNeighbourOrder(g, lists, index, order)) continue;
     int hydrogens = atom.hasHydrogens ? atom.hydrogens : 0;
+    // a sulfoxide, sulfonium or phosphine: the lone pair is the fourth neighbour
+    if (order.size() == 3 && hydrogens == 0 && (atom.symbol == "S" || atom.symbol == "SE" || atom.symbol == "P" || atom.symbol == "AS")) {
+      order.push_back(-1);
+      int closures = 0, multiple = 0;
+      for (auto& s : lists[index]) { closures += g.bonds[s.bond].ring; multiple += s.order > 1; }
+      if (closures == 1 && multiple == 0) std::swap(order[0], order[1]);   // (RDKit's chiralAtomNeedsTagInversion)
+    }
     if (order.size() != 4 || hydrogens > 1) continue;
     Centre c;
     c.atom = index;
@@ -805,6 +826,7 @@ struct Bounds {
   int n = 0;
   std::vector<std::vector<int>> rings;
   std::vector<int> sigma, pi;
+  std::vector<std::array<int, 5>> torsions;   // four atoms across a marked double bond, then 1 for cis or -1 for trans
 };
 
 inline int smallestSharedRing(const std::vector<std::vector<int>>& rings, int centre, int first, int second) {
@@ -825,6 +847,10 @@ inline bool ringBond(const std::vector<std::vector<int>>& rings, int a, int b) {
   }
   return false;
 }
+inline bool flatDoubleBond(const Graph& g, const Bond& b) {   // C=C, C=N or N=N
+  auto flat = [&](int atom) { return g.atoms[atom].symbol == "C" || g.atoms[atom].symbol == "N"; };
+  return b.order == 2 && !b.aromatic && flat(b.from) && flat(b.to);
+}
 inline bool isPlanarRing(const Graph& g, const std::vector<int>& ring) {
   for (int atom : ring) {
     if (g.atoms[atom].aromatic) continue;
@@ -835,6 +861,21 @@ inline bool isPlanarRing(const Graph& g, const std::vector<int>& ring) {
     if (!(sigma == 3 && hasDouble)) return false;
   }
   return true;
+}
+
+// each amide, thioamide, urea and carbamate as {O, C, N}: its nitrogen is trigonal and its C-N bond does not twist
+inline std::vector<std::array<int, 3>> amideGroups(const Graph& g, const std::vector<std::vector<Step>>& lists) {
+  std::vector<std::array<int, 3>> groups;
+  for (int c = 0; c < (int)g.atoms.size(); ++c) {
+    if (g.atoms[c].symbol != "C" || g.atoms[c].aromatic) continue;
+    for (auto& o : lists[c]) {
+      if (o.order != 2 || (g.atoms[o.atom].symbol != "O" && g.atoms[o.atom].symbol != "S")) continue;
+      for (auto& s : lists[c])
+        if (s.order == 1 && g.atoms[s.atom].symbol == "N" && lists[s.atom].size() > 1 && lists[s.atom].size() + g.atoms[s.atom].hydrogens == 3)
+          groups.push_back({o.atom, c, s.atom});
+    }
+  }
+  return groups;
 }
 
 inline Bounds distanceBounds(const Graph& g) {
@@ -896,6 +937,8 @@ inline Bounds distanceBounds(const Graph& g) {
   }
   const auto& sigma = B.sigma;
   const auto& pi = B.pi;
+  const auto amides = amideGroups(g, lists);
+  for (auto& amide : amides) B.pi[amide[2]] = 1;
   // cyclicRingAngles: the ring as a cyclic polygon of its own sides
   std::map<std::pair<int, int>, double> ringAngles;   // (ring size, atom) -> angle, the first ring that sets it
   for (auto& ring : rings) {
@@ -1022,6 +1065,7 @@ inline Bounds distanceBounds(const Graph& g) {
   for (auto& bond : g.bonds) {
     bool inRing = ringBond(rings, bond.from, bond.to);
     bool rotatable = bond.geo() < 1.5 && !inRing;
+    bool stereo = flatDoubleBond(g, bond) && (!inRing || smallestSharedRing(rings, bond.from, bond.to, bond.to) >= 8);
     for (auto& first : lists[bond.from]) {
       if (first.atom == bond.to) continue;
       for (auto& second : lists[bond.to]) {
@@ -1029,7 +1073,11 @@ inline Bounds distanceBounds(const Graph& g) {
         double cis, trans;
         if (!distanceAt(first.atom, bond.from, bond.to, second.atom, 0, cis)) continue;
         if (!distanceAt(first.atom, bond.from, bond.to, second.atom, M_PI, trans)) continue;
-        if (rotatable || !inRing) setBound(first.atom, second.atom, jmin(cis, trans) - ANGLE_SLACK, jmax(cis, trans) + ANGLE_SLACK);
+        int same = stereo ? g.bonds[first.bond].sideAt(bond.from) * g.bonds[second.bond].sideAt(bond.to) : 0;
+        if (same != 0) B.torsions.push_back({first.atom, bond.from, bond.to, second.atom, same});
+        if (same > 0) setBound(first.atom, second.atom, cis - ANGLE_SLACK, cis + 4 * ANGLE_SLACK);
+        else if (same < 0) setBound(first.atom, second.atom, trans - ANGLE_SLACK, trans + 2 * ANGLE_SLACK);
+        else if (rotatable || !inRing) setBound(first.atom, second.atom, jmin(cis, trans) - ANGLE_SLACK, jmax(cis, trans) + ANGLE_SLACK);
       }
     }
   }
@@ -1046,6 +1094,12 @@ inline Bounds distanceBounds(const Graph& g) {
       double floor = jmin(1.0, B.upper[(size_t)i * n + j] * 0.5);
       B.lower[(size_t)i * n + j] = floor; B.lower[(size_t)j * n + i] = floor;
     }
+  for (auto [o, c, nitrogen] : amides) {     // a secondary amide outside a ring is trans
+    if (lists[nitrogen].size() != 2 || ringBond(rings, c, nitrogen)) continue;
+    int next = lists[nitrogen][lists[nitrogen][0].atom == c].atom;
+    double cis;
+    if (distanceAt(o, c, nitrogen, next, 0, cis)) setBound(o, next, 0, cis + 2 * ANGLE_SLACK);
+  }
   return B;
 }
 
@@ -1083,6 +1137,12 @@ inline std::vector<std::array<int, 4>> planarQuadruples(const Graph& g, const st
     for (int i = 0; i < m; ++i) q.push_back({r[i], r[(i + 1) % m], r[(i + 2) % m], r[(i + 3) % m]});
   }
   auto lists = adjacency(g);
+  for (auto [o, c, nitrogen] : amideGroups(g, lists)) {
+    if (smallestSharedRing(rings, c, nitrogen, nitrogen) == 4) continue;     // (a beta-lactam's nitrogen is pyramidal)
+    const auto& nb = lists[nitrogen];
+    q.push_back({o, c, nitrogen, nb[nb[0].atom == c].atom});
+    if (nb.size() == 3) q.push_back({nb[0].atom, nb[1].atom, nb[2].atom, nitrogen});
+  }
   for (int index = 0; index < (int)g.atoms.size(); ++index) {
     const Atom& a = g.atoms[index];
     int sigma = (int)lists[index].size() + (a.hasHydrogens ? a.hydrogens : 0);
@@ -1092,6 +1152,10 @@ inline std::vector<std::array<int, 4>> planarQuadruples(const Graph& g, const st
     for (auto& s : lists[index]) if (g.bonds[s.bond].geo() > 1) hasPi = true;
     if (!hasPi) continue;
     q.push_back({lists[index][0].atom, lists[index][1].atom, lists[index][2].atom, index});
+  }
+  for (auto& b : g.bonds) {      // an unmarked double bond is flat, either way round
+    if (!flatDoubleBond(g, b) || (b.side[0] && b.side[1]) || lists[b.from].size() < 2 || lists[b.to].size() < 2) continue;
+    q.push_back({lists[b.from][lists[b.from][0].atom == b.to].atom, b.from, b.to, lists[b.to][lists[b.to][0].atom == b.from].atom});
   }
   return q;
 }
@@ -1239,7 +1303,7 @@ inline void addVolumeGradient(const std::vector<double>& p, int a, int b, int c,
 struct Restraints { std::vector<std::array<int, 4>> planar; std::vector<std::array<int, 3>> linear; std::vector<Centre> chiral; };
 
 inline double boundsError(const std::vector<double>& p, const Bounds& B, const Restraints& R, std::vector<double>* gradient) {
-  const double PLANARITY_WEIGHT = 0.5, LINEARITY_WEIGHT = 0.5;
+  const double PLANARITY_WEIGHT = 0.05, LINEARITY_WEIGHT = 0.5;   // (stiffer planes stall the descent)
   int n = B.n;
   if (gradient) std::fill(gradient->begin(), gradient->end(), 0.0);
   double error = 0;
@@ -1269,6 +1333,22 @@ inline double boundsError(const std::vector<double>& p, const Bounds& B, const R
     error += volume * volume * PLANARITY_WEIGHT;
     if (gradient) addVolumeGradient(p, q[0], q[1], q[2], q[3], 2 * volume * PLANARITY_WEIGHT, *gradient);
   }
+  for (auto [a, b, c, d, same] : B.torsions) {     // (1 - cos(the torsion's distance from the written isomer)) / 2
+    double u[3], v[3], w[3], x[3], y[3], dx[3], dy[3], du[3], dw[3], dvx[3], dvy[3];
+    for (int k = 0; k < 3; ++k) { u[k] = p[a * 3 + k] - p[b * 3 + k]; v[k] = p[c * 3 + k] - p[b * 3 + k]; w[k] = p[d * 3 + k] - p[c * 3 + k]; }
+    cross3(u, v, x); cross3(w, v, y);
+    auto dot = [](const double* s, const double* t) { return s[0] * t[0] + s[1] * t[1] + s[2] * t[2]; };
+    double xx = dot(x, x) + 1e-6, yy = dot(y, y) + 1e-6, xy = dot(x, y), scale = -0.5 * same / std::sqrt(xx * yy);
+    error += 0.5 + scale * xy;
+    if (!gradient) continue;
+    for (int k = 0; k < 3; ++k) { dx[k] = scale * (y[k] - x[k] * xy / xx); dy[k] = scale * (x[k] - y[k] * xy / yy); }
+    cross3(v, dx, du); cross3(dx, u, dvx); cross3(v, dy, dw); cross3(dy, w, dvy);
+    auto& gr = *gradient;
+    for (int k = 0; k < 3; ++k) {
+      gr[a * 3 + k] += du[k]; gr[b * 3 + k] -= du[k] + dvx[k] + dvy[k];
+      gr[d * 3 + k] += dw[k]; gr[c * 3 + k] += dvx[k] + dvy[k] - dw[k];
+    }
+  }
   for (auto& t : R.linear) {
     int a = t[0], centre = t[1], b = t[2];
     double u[3], v[3], w[3];
@@ -1288,11 +1368,12 @@ inline double boundsError(const std::vector<double>& p, const Bounds& B, const R
   }
   for (auto& c : R.chiral) {
     double volume = signedVolume(p, c.neighbours[0], c.neighbours[1], c.neighbours[2], c.neighbours[3]);
-    double wanted = c.sign, target = 0.4;
+    // a tetrahedral centre spans about 2.5 A^3 with three of its neighbours, and its four neighbours about 10
+    double wanted = c.sign, target = std::count(c.neighbours, c.neighbours + 4, c.atom) ? 2 : 8, weight = 1 / (target * target);
     if (volume * wanted >= target) continue;
     double shortBy = target - volume * wanted;
-    error += shortBy * shortBy * 4;
-    if (gradient) addVolumeGradient(p, c.neighbours[0], c.neighbours[1], c.neighbours[2], c.neighbours[3], -8 * shortBy * wanted, *gradient);
+    error += shortBy * shortBy * weight;
+    if (gradient) addVolumeGradient(p, c.neighbours[0], c.neighbours[1], c.neighbours[2], c.neighbours[3], -2 * weight * shortBy * wanted, *gradient);
   }
   return error;
 }
@@ -1342,6 +1423,10 @@ namespace lf::chem {
 
 inline Component smilesComponent(const std::string& smiles, const std::string& code) {
   Graph g = parseSmiles(smiles);
+  // the geometry follows the perceived aromaticity, not the letter case: a Kekule SMILES (PubChem's) is the same molecule
+  const std::vector<int> orders = rdkitBondOrders(g);
+  for (size_t k = 0; k < g.bonds.size(); ++k)
+    if (orders[k] == 4) g.bonds[k].aromatic = g.atoms[g.bonds[k].from].aromatic = g.atoms[g.bonds[k].to].aromatic = true;
   Bounds bounds = distanceBounds(g);
   int contradictions = smoothBounds(bounds);
   if (contradictions > 0)
@@ -1380,8 +1465,8 @@ inline Component smilesComponent(const std::string& smiles, const std::string& c
     a.name = symbol + std::to_string(++counts[symbol]);
     c.atoms.push_back(a);
   }
+  for (auto& centre : R.chiral) c.atoms[centre.atom].stereo = true;   // (rf3's chirality features: featurise.h chiralKeysOf)
   // AROMATIC only where RDKit's aromaticity model perceives it (component.js): an aryl-aryl bond is SINGLE
-  std::vector<int> orders = rdkitBondOrders(g);
   for (size_t k = 0; k < g.bonds.size(); ++k) {
     const Bond& b = g.bonds[k];
     bool closer = b.ring && !b.fromOpener;
@@ -1405,6 +1490,29 @@ inline Component canonicallyNamed(Component c) {
                              std::to_string(r.heavyAtomNames.size()));
   size_t k = 0;
   for (auto& a : c.atoms) if (a.element != 1) a.name = r.heavyAtomNames[k++];
+  return c;
+}
+
+// a dictionary component's bonds typed by RDKit's aromaticity, as Boltz-2's mols/ hold them: pdbx_aromatic_flag is N on
+// guanine's six-ring, uracil, a pyridone. A metal complex is returned unchanged.
+inline Component rdkitAromatic(Component c) {
+  static const std::set<int> organic = {5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 52, 53};
+  Graph g;
+  std::map<std::string, int> index;
+  for (auto& a : c.atoms) {
+    if (!organic.count(a.element)) return c;
+    index[a.name] = (int)g.atoms.size();
+    Atom atom;
+    atom.element = a.element; atom.charge = (int)a.charge; atom.hasHydrogens = true;
+    g.atoms.push_back(atom);
+  }
+  for (auto& [x, y, order] : c.graph.bonds) {
+    const bool hx = !index.count(x), hy = !index.count(y);      // (hydrogens)
+    if (!hx && !hy) g.bonds.push_back({index[x], index[y], order == "DOUB" ? 2.0 : order == "TRIP" ? 3.0 : 1.0});
+    else if (!hx || !hy) ++g.atoms[index[hx ? y : x]].hydrogens;
+  }
+  const std::vector<int> orders = rdkitBondOrders(g);
+  for (size_t k = 0; k < c.bonds.size(); ++k) c.bonds[k].order = orders[k];
   return c;
 }
 

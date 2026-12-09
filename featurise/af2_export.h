@@ -5,7 +5,7 @@
 //
 //   af2-featurise <out dir> (--bundle=<page bundle dir> | --weights=<export dir>) (--job=<AF3 job> | --sequence=A:B)
 //                 [--a3m=<one or one a chain> [--paired-a3m=...] | --search] [--recycles=3] [--max-msa=512]
-//                 [--max-extra=1024] [--seed=0] [--msa-mask=0.15] [--template-pad=gap|zero] [--template=<file>:<chain>[@<chain>][+...]] [--template-search-chains=]
+//                 [--max-extra=1024] [--seed=0] [--msa-mask=0.15] [--template-pad=zero|gap] [--template=<file>:<chain>[@<chain>][+...]] [--template-search-chains=]
 #pragma once
 #include <array>
 #include <algorithm>
@@ -317,6 +317,7 @@ inline Af2Export exportAf2(const Args& args) {
   std::string sequence = upper(trimWs(args.option("sequence")));
   // the templates the job carries inline, each with its mapping, lifted out before the reader sees the job
   std::vector<std::vector<JobTemplate>> jobTemplates;
+  double jobSeed = 0;
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     Job job = jobFromJson(readFile(args.option("job")), &jobTemplates);
@@ -332,6 +333,8 @@ inline Af2Export exportAf2(const Args& args) {
     if (!request.ligands.empty()) throw std::runtime_error("AlphaFold 2 folds protein chains only; this job has a ligand");
     if (!request.modifications.empty()) throw std::runtime_error("AlphaFold 2 folds the standard residues only; this job has a modified residue");
     if (!request.bonds.empty()) throw std::runtime_error("AlphaFold 2 takes no declared bond; this job has one");
+    checkConstraints(request.constraints, "", "AlphaFold 2");
+    jobSeed = job.seed;
     // the page's rule (web/app.js): a job's own alignments are AlphaFold 3's and fold only with that lineage - refused
     // here as there, where they had been dropped in silence and the fold run from one row under "the file's own
     // alignments". --a3m or --search names an alignment instead, as the page's MSA dial does
@@ -377,6 +380,11 @@ inline Af2Export exportAf2(const Args& args) {
       a3m = search::mergeSearchedChains(chains, chainA3ms, pairedBySequence, isMultimer ? "multimer" : "monomer").a3m;
     } else if (!a3mPath.empty()) {
       a3m = readFile(a3mPath);
+      // ColabFold's "#<lengths>\t<copies>" line is all that tells its complex's alignment from one chain's
+      int length = 0, copies = 1; char next = 0;
+      if (chains.empty() && sscanf(a3m.c_str(), "#%d%c%d", &length, &next, &copies) == 3 && (next == ',' || (next == '\t' && copies > 1)))
+        throw std::runtime_error("this is a ColabFold complex's alignment: add --sequence=<A>:<B> to name its chains (if a chain has "
+                                 "several copies, also give one alignment per copy: --a3m=a.a3m,a.a3m)");
     } else if (chains.size() == 1) {
       a3m = ">query\n" + chains[0] + "\n";
     } else {
@@ -401,7 +409,7 @@ inline Af2Export exportAf2(const Args& args) {
   o.recycles = (int)jsNumberOf(args.option("recycles", "3"));
   o.maxMsa = (int)jsNumberOf(args.option("max-msa", "512"));
   o.maxExtra = (int)jsNumberOf(args.option("max-extra", "1024"));
-  o.seed = jsNumberOf(args.option("seed", "0"));
+  o.seed = jsNumberOf(args.option("seed", jsNumber(jobSeed)));
   o.maskFraction = jsNumberOf(args.option("msa-mask", "0.15"));
   o.multimerClustering = isMultimer;    // (export_input.mjs: multimerClustering)
   Af2Features F = makeA3mFeatures(a3m, o);
@@ -419,7 +427,7 @@ inline Af2Export exportAf2(const Args& args) {
   Entries& E = out.entries;
   E.i("aatype", F.aatype);
   E.i("residue_index", F.residueIndex);
-  E.i("output_residue_index", outputResidueIndex);
+  if (!chains.empty()) E.i("output_residue_index", outputResidueIndex);   // (--a3m alone names no chains)
   E.t("seq_mask", F.seqMask);
   E.i("asym_id", F.chainAware ? F.asymId : std::vector<int>(L, 0));
   E.i("entity_id", F.chainAware ? F.entityId : std::vector<int>(L, 0));
@@ -438,7 +446,7 @@ inline Af2Export exportAf2(const Args& args) {
   // best hit for each listed chain, in the same slot
   auto specs = splitNonEmpty(args.option("template"), ',');
   auto searchChains = splitNonEmpty(args.option("template-search-chains"), ',');
-  const std::string templatePad = args.option("template-pad", "gap");
+  const std::string templatePad = args.option("template-pad", "zero");
   if (templatePad != "gap" && templatePad != "zero") throw std::runtime_error("--template-pad is gap or zero, not " + templatePad);
   if (!searchChains.empty() && !searched) throw std::runtime_error("--template-search-chains needs --search: the hits come from that search");
   if (specs.size() > 1) throw std::runtime_error("AlphaFold 2 takes one template slot: join its parts with '+'");
@@ -472,7 +480,7 @@ inline Af2Export exportAf2(const Args& args) {
           size_t cut = where.rfind(':');
           std::string path = cut == std::string::npos ? where.substr(0, where.empty() ? 0 : where.size() - 1) : where.substr(0, cut);
           std::string chain = cut == std::string::npos ? where : where.substr(cut + 1);
-          parts.push_back({readFile(path), !chain.empty(), chain, (int)jsNumberOf(pieces.size() > 1 ? pieces[1] : ""), ""});
+          parts.push_back({readFile(path), !chain.empty(), chain, templateQueryChain(pieces.size() > 1 ? pieces[1] : ""), ""});
         }
       } else {
         auto halves = splitOn(spec, ':');
@@ -506,8 +514,8 @@ inline Af2Export exportAf2(const Args& args) {
       built.push_back(buildTemplate(bo));
     }
     TemplateSlot slot = built.size() == 1 ? built[0].slot : mergeAtom37Templates(built, L);
-    // --template-pad=zero: a chain the slot does not cover as AlphaFold-Multimer's own pipeline pads it
-    // (msa_pairing._pad_templates: zeros, so restype 0), where ColabFold's mock template - the default, the page's - is gaps
+    // a chain the slot does not cover is restype 0, as AlphaFold-Multimer's own pipeline pads it (msa_pairing._pad_templates)
+    // and as ColabFold's all-alanine mock template has it; --template-pad=gap leaves it gaps, as the page does
     if (templatePad == "zero" && isMultimer) {
       for (size_t at = 0; at < chains.size(); ++at)
         if (!taken.count((int)at)) std::fill(slot.aatype.begin() + offsets[at], slot.aatype.begin() + offsets[at] + (long)chains[at].size(), 0);

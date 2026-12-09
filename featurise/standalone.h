@@ -183,18 +183,24 @@ inline std::string tempDir() {
   return std::string(buf.data()) + "/in";
 }
 
+// an input's searched alignment, if it has one, copied beside its structure: <out>.a3m
+inline void keepSearched(const std::string& dir, const std::string& out) {
+  if (!fetch::exists(dir + "/search.a3m")) return;
+  const bool structure = out.size() > 4 && (out.substr(out.size() - 4) == ".pdb" || out.substr(out.size() - 4) == ".cif");
+  const std::string to = (structure ? out.substr(0, out.size() - 4) : out) + ".a3m";
+  const std::string cp = "cp " + search::shellQuote(dir + "/search.a3m") + " " + search::shellQuote(to);
+  if (system(cp.c_str()) == 0) fprintf(stderr, "the searched alignment -> %s\n", to.c_str());
+}
+
 // what the exit leaves behind: the searched alignment beside the structure, and no temporary directory
 // (an atexit hook, because a port ends with std::exit; it waits for the featuriser to stop writing)
-inline std::string CLEAN_DIR, KEEP_A3M;
+inline std::string CLEAN_DIR, KEEP_BESIDE;
 inline std::atomic<bool> FEATURISED{false};
 inline void cleanUp() {
   for (int k = 0; !FEATURISED && k < 20000; ++k) usleep(1000);
   // (a featuriser still running - the fold died first - keeps its directory: deleting it under the thread is a race)
   if (CLEAN_DIR.empty() || !FEATURISED) return;
-  if (!KEEP_A3M.empty() && fetch::exists(CLEAN_DIR + "/search.a3m")) {
-    std::string cp = "cp " + search::shellQuote(CLEAN_DIR + "/search.a3m") + " " + search::shellQuote(KEEP_A3M);
-    if (system(cp.c_str()) == 0) fprintf(stderr, "the searched alignment -> %s\n", KEEP_A3M.c_str());
-  }
+  keepSearched(CLEAN_DIR, KEEP_BESIDE);
   std::string parent = CLEAN_DIR.substr(0, CLEAN_DIR.rfind('/'));
   if (system(("rm -rf " + search::shellQuote(parent)).c_str())) {}
 }
@@ -209,9 +215,7 @@ inline int featuriseAndFold(Run& run, const std::function<void(const std::string
     FEATURISED = true;
   } else {
   CLEAN_DIR = run.dir;
-  std::string o = run.out;
-  bool structure = o.size() > 4 && (o.substr(o.size() - 4) == ".pdb" || o.substr(o.size() - 4) == ".cif");
-  KEEP_A3M = (structure ? o.substr(0, o.size() - 4) : o) + ".a3m";
+  KEEP_BESIDE = run.out;
   std::atexit(cleanUp);
   std::thread([featurise, dir] {
     try {

@@ -197,7 +197,7 @@ inline std::optional<std::string> modificationProblem(const Modification& m, con
     return "Position " + jsNumber(m.position) + " is past the end of a " + std::to_string(sequence.size()) + "-residue sequence";
   char parent = sequence[(size_t)m.position - 1];
   for (auto& known : commonModifications())
-    if (code == known.code && parent != known.parent)
+    if (code == known.code && parent != known.parent && !(code == "PCA" && parent == 'Q'))   // (pyroglutamate forms from Q too)
       return code + " modifies " + std::string(1, known.parent) + ", but position " + jsNumber(m.position) + " is " + std::string(1, parent);
   return std::nullopt;
 }
@@ -240,7 +240,7 @@ inline std::optional<std::string> entityProblem(const Entity& e) {
     return std::nullopt;
   }
   if (!jsIsInteger(e.copies) || e.copies < 1) return "Copies must be a whole number, at least 1";
-  if (e.copies > 20) return "At most 20 copies";
+  if (e.copies > 10000) return "At most 10,000 copies";
   std::string value = trimWs(e.value);
   if (value.empty()) {
     if (e.type == "ligand") return "Enter a CCD code";
@@ -781,7 +781,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   for (auto& b : bonds) if (!ligandAsyms.count(b.fromAsym) && !ligandAsyms.count(b.toAsym)) ++polymerPolymer;
   if (polymerPolymer > 0)
     out.notes.push_back(std::to_string(polymerPolymer) + " of " + std::to_string(bonds.size())
-                        + " bonded pairs join two polymer residues: Boltz-2 reads them, Protenix and OpenDDE where the residues"
+                        + " bonded pairs join two polymer residues: Boltz-2 and ESMFold2 read them, Protenix and OpenDDE where the residues"
                           " are not adjacent, and the other models do not (as their own featurisers)");
   if (const Json* seeds = job.get("modelSeeds"); seeds != nullptr) {
     std::vector<const Json*> list;
@@ -815,7 +815,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   } else if (sawEmpty) {
     singleSequence = true;
   }
-  if (singleSequence) out.notes.push_back("the file asks for no alignment, so the MSA dial is set to none");
+  if (singleSequence) out.notes.push_back("the file asks for no alignment on one chain or more");
   if (auto p = entitiesProblem(out.entities)) refuse(*p);
   auto pageLabel = [](int asym) {
     std::string label;

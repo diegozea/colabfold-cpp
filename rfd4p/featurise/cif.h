@@ -335,10 +335,10 @@ inline void deriveChemistry(AtomSite& a, const Block& block) {
     if (byChain.count(a.chainId[k])) continue;
     const string eid = std::to_string(a.labelEntityId[k]);
     string poly;
-    auto c2p = chainToPolyType.find(a.chainId[k]);
-    if (c2p != chainToPolyType.end()) poly = c2p->second;
-    if (poly.empty()) { auto e = entityPolyType.find(eid); if (e != entityPolyType.end()) poly = e->second; }
+    // The entity decides, as upstream: `pdbx_strand_id` holds AUTHOR chain ids and `chainId` is the label's.
+    if (auto e = entityPolyType.find(eid); e != entityPolyType.end()) poly = e->second;
     if (poly.empty()) { auto e = entityType.find(eid); if (e != entityType.end()) poly = e->second; }
+    if (poly.empty()) { auto e = chainToPolyType.find(a.chainId[k]); if (e != chainToPolyType.end()) poly = e->second; }
     int type = -1;
     if (!poly.empty()) {
       auto m = tables::MMCIF_CHAIN_TYPE_MAP.find(poly);
@@ -537,21 +537,39 @@ struct Annotations {
   std::map<string, vector<string>> strings;
 };
 
-inline Annotations readAnnotations(const AtomSite& a, const Block& block,
+inline Annotations readAnnotations(const AtomSite& a, Block block,
                                    const vector<size_t>& selected) {
   Annotations out;
   auto cat = block.find("atom_site");
+  // An older file keeps a one-value annotation in a `loop_` of its own, keyed by `idx0`: it becomes an
+  // `_atom_site` column here. (Such a file's `mask_*` loops have no effect upstream, so they are left.)
+  for (auto c = block.begin(); c != block.end();) {
+    const auto& [name, loop] = *c;
+    const bool annotation = name.rfind("condition_", 0) == 0 || name.rfind("annotation_", 0) == 0;
+    if (!annotation || loop.size() != 2 || !loop.count("idx0") || !loop.count("val0")) { ++c; continue; }
+    const vector<string>& idx0 = loop.at("idx0");
+    const vector<string>& val0 = loop.at("val0");
+    vector<string>& column = cat->second[name];
+    for (size_t r = 0; r < idx0.size() && r < val0.size(); ++r) {
+      const int i = safeInt(idx0[r], -1);
+      if (i < 0 || i >= (int)selected.size()) continue;
+      column.resize(selected.back() + 1);
+      column[selected[i]] = val0[r];
+    }
+    c = block.erase(c);
+  }
   const auto& cols = cat->second;
   for (const auto& [name, values] : cols) {
     const tables::AnnotationSpec* spec = nullptr;
     tables::AnnotationSpec derived{"", 1, 0, ""};
     auto known = tables::ANNOTATIONS_1BODY.find(name);
-    if (known != tables::ANNOTATIONS_1BODY.end()) {
+    // (the table's CATH entry is the three-index form; in `_atom_site` the label is text, read below)
+    if (known != tables::ANNOTATIONS_1BODY.end() && known->second.cols == 1) {
       spec = &known->second;
     } else if (name.rfind("condition_sequence-probability-", 0) == 0) {
       derived = {"float", 1, NAN, ""};
       spec = &derived;
-    } else if (name.rfind("mask_sequence-probability-", 0) == 0) {
+    } else if (name.rfind("mask_sequence-probability-", 0) == 0 || name == "atomize") {
       derived = {"bool", 1, 0, ""};
       spec = &derived;
     } else if (name == "condition_cath-label_1_residue" && !block.count(name)) {
@@ -619,6 +637,13 @@ inline Annotations readAnnotations(const AtomSite& a, const Block& block,
       for (size_t k = 0; k < a.n; ++k) src[k] = (int)k;
       out.strings["condition_basepair-partners_1_atom"] = partners;
     }
+  }
+  // Upstream's read aliases (conditions.py), which its first release's binder inputs are written in.
+  for (const string what : {"hotspot_1_atom", "pistack_1_atom", "hydrophobic_1_atom"}) {
+    const auto it = cols.find("mask_" + what);
+    if (it == cols.end() || out.ints.count("condition_" + what)) continue;
+    vector<int>& flags = out.ints["condition_" + what];
+    for (const size_t row : selected) flags.push_back(row < it->second.size() && safeBool(it->second[row]));
   }
   // The legacy masks, which REPLACE the condition columns they shadow.
   if (out.ints.count("mask_index_1_residue")) {

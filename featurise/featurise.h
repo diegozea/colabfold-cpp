@@ -31,7 +31,7 @@ struct LigandSpan { int from, count; std::string code; std::vector<CompBond> bon
 struct ModifiedSpan {
   int from, count; std::string code; int residue;
   std::vector<CompAtom> atoms; std::vector<CompBond> bonds; bool oneToken = false;
-  bool standard = false;    // a standard residue rf3 atomised for its ligand bond
+  bool standard = false;    // a standard residue rf3 or openbind0 atomised for its ligand bond
 };
 
 struct FeaturiseOptions {
@@ -43,7 +43,7 @@ struct FeaturiseOptions {
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
   int declaredPolymerBonds = 0;
-  bool ccdUnknownResidue = false;                 // openbind0: an unknown amino acid as the CCD's UNK
+  int ccdUnknownResidue = 0;                      // an unknown amino acid's atoms: 0 glycine's, 1 the CCD's UNK, 2 UNK without its CG
   bool declaredBondFeature = false;               // chai1: every declared bond, [from][to], in declaredBondMatrix
   bool chaiConformers = false;                    // chai1: standard residues on chai-lab's conformers
   bool protenixConformers = false;                // protenix2, mol1, opendde: on Protenix's CCD-cache conformers
@@ -54,11 +54,14 @@ struct FeaturiseOptions {
   int translateConformers = 0; double conformerSeed = 0;   // 0 none, 1 Protenix U(-1, 1), 2 AF3 N(0, 1) (tables.h)
   bool declaredBondLeavingAtoms = false;          // opendde, protenix: the leaving group at each declared bond dropped   // opendde, protenix: each conformer moved by U(-1, 1)
   bool keepLigandLeavingAtoms = false;            // boltz2, intellifold2, chai1: a glycan ligand keeps its O1 (glycanO1Leaving)
+  int entityKey = 2;                              // what one entity's chains share: 0 their letters, 1 their kind too, 2 their modifications too
   bool dnaGapMsa = false;                         // openbind0: a DNA chain gap in every MSA row, DNA and ligand profiles zero
   bool modifiedLeavingAtEnds = false;             // openbind0: a modified residue's CCD leaving atoms at the chain ends too
   bool modifiedNucleotideKeepsOp3 = false;        // intellifold2, chai1: a modified nucleotide keeps its OP3 mid-chain
   bool modifiedProteinLetter = false;             // intellifold2: a modified residue's restype its CCD one-letter code (protein table)
   bool ccdRestype = false;                        // Protenix/Mol-1/OpenDDE: a modified residue's restype from its CCD type and one-letter code
+  bool ccdLigandRestype = false;                  // ...a ligand's too: their inference alone, as their training types every ligand UNK
+  bool typedQueryRow = false;                     // ...and the MSA's query row has the letter typed there, not the CCD parent's
   bool ccdLigandBackboneBonds = false;            // Protenix/Mol-1/OpenDDE: a CCD non-polymer component (an ACE cap) in a chain keeps its declared links
   bool unresolvedLeavingAtoms = false;            // chai1: a ligand's leaving group at a declared bond a token it does not place
   bool ligandMsaUnk = false;                      // boltz2: a ligand token's MSA query row the protein UNK, not the gap
@@ -74,8 +77,9 @@ struct FeaturiseOptions {
   bool nativeNonproteinMsa = false;               // opendde, protenix: a ligand UNK in the MSA and profile, a nucleic chain's gap rows its query
   bool atomizedElementNames = false, atomizedUnknownMsa = false;
   int atomizedUnknownRestype = 0;                 // 0 false, 1 an amino acid's, 2 "nucleic" (a base's too), 3 "chai" (a base's 30), 4 "aatype" (2 on the restype alone)
-  int atomizedBackboneBonds = 0;                  // 0 none, 1 to every neighbour, 2 between two atomised residues alone
+  int atomizedBackboneBonds = 0;                  // 0 none, 1 to every neighbour, 2 between two atomised residues alone, 3 as 1 in proteins alone
   bool modifiedAsOneToken = false;
+  bool wideTokens = false;                        // ...in more than DENSE slots where it needs them (--wide-tokens)
   // the alignment's rows (msa-features.js): a byte a code and a byte a deletion count (<= 127), as AF3 holds them
   std::vector<std::vector<int8_t>> msa;
   std::vector<std::vector<uint8_t>> deletionMatrix;
@@ -132,7 +136,7 @@ inline void atomGathers(Batch& b, const std::vector<int>& realAtoms, const std::
   for (int q = 0; q < atomCount; ++q) { b.tokenAtomsToQueries.indices[q] = realAtoms[q]; b.tokenAtomsToQueries.mask[q] = 1; }
   b.queriesToTokenAtoms = gather(tokens * dense);
   for (int q = 0; q < atomCount; ++q) { b.queriesToTokenAtoms.indices[realAtoms[q]] = q; b.queriesToTokenAtoms.mask[realAtoms[q]] = 1; }
-  int keys = std::min(KEYS, atomCount);
+  int keys = paddedKeys ? KEYS : std::min(KEYS, atomCount);   // (a centred window is 128 wide however few the atoms)
   b.queriesToKeys = gather(subsets * keys);
   b.tokensToQueries = gather(subsets * QUERIES);
   b.tokensToKeys = gather(subsets * keys);
@@ -213,7 +217,7 @@ inline int proteinLetterAatype(const std::string& letter) {
 // Protenix add_cano_seq_resname: the component's own CCD type and one-letter code, not its typed parent
 // (PCA is Q, despite its GLU parent) - protenix/data/core/parser.py:2789-2830, mol_type from _chem_comp.type
 // (protenix/data/ccd.py get_mol_type)
-inline int ccdRestype(const Component& c) {
+template <class ComponentOrPart> int ccdRestype(const ComponentOrPart& c) {
   if (c.type.find("PEPTIDE") != std::string::npos && c.type != "PEPTIDE-LIKE")
     return proteinLetterAatype(c.oneLetter);
   std::string kind = c.type.find("DNA") != std::string::npos ? "dna"
@@ -358,6 +362,9 @@ inline std::vector<std::array<int, 4>> chiralKeysOf(const std::vector<CompAtom>&
     std::vector<int> bonded = nb[c];
     std::sort(bonded.begin(), bonded.end());
     if (bonded.size() != 3 && bonded.size() != 4) continue;
+    // (not a P or S bonded to two oxygens, R or S in the CCD as ATP's PA and PB are: atomworks get_chiral_centers)
+    if ((atoms[c].element == 15 || atoms[c].element == 16) &&
+        std::count_if(bonded.begin(), bonded.end(), [&](int k) { return atoms[k].element == 8; }) >= 2) continue;
     const int n = (int)bonded.size();
     for (int a = 0; a < n; ++a) for (int b = a + 1; b < n; ++b) for (int d = b + 1; d < n; ++d) {
       int side[3] = {bonded[a], bonded[b], bonded[d]};
@@ -383,6 +390,12 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   int residueCount = (int)b.sequence.size();
   for (size_t i = 0; i < chains.size(); ++i) b.chainKinds.push_back(i < o.chainKinds.size() ? o.chainKinds[i] : "protein");
   const auto& kinds = b.chainKinds;
+  for (size_t i = 0; i < chains.size(); ++i) {      // (--kinds and --sequence arrive unchecked; a job's are checked in job.h)
+    if (kinds[i] == "protein") continue;
+    if (kinds[i] != "dna" && kinds[i] != "rna") throw std::runtime_error("--kinds takes protein, dna or rna, not '" + kinds[i] + "'");
+    for (char c : chains[i])
+      if (!nucleicEntry(kinds[i], c)) throw std::runtime_error(std::string(1, c) + " is not a base of " + upper(kinds[i]));
+  }
   // (protenix and OpenDDE: the leaving group at each declared bond goes before tokenising)
   std::set<std::pair<int, int>> terminalDropped;
   const std::vector<Component> leftLigands = o.declaredBondLeavingAtoms ? declaredBondLeaving(chains, kinds, o, terminalDropped)
@@ -391,7 +404,13 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   const std::vector<Component> ligands = o.keepLigandLeavingAtoms ? (o.declaredBondLeavingAtoms ? leftLigands : o.ligands)
                                                                   : glycanO1Leaving((int)chains.size(), o.declaredBondLeavingAtoms ? leftLigands : o.ligands, o);
   int ligandTokens = 0;
-  for (auto& l : ligands) ligandTokens += (int)l.atoms.size();
+  // protenix and OpenDDE tokenise a ligand that is a standard amino acid as that residue, one token. A bonded one stays
+  // atomised here: one token cannot say which atom the bond is on, and the bond comes apart
+  auto freeResidue = [&](size_t k) {
+    for (auto& bond : o.bonds) if (bond.from.asym == (int)(chains.size() + k) || bond.to.asym == (int)(chains.size() + k)) return false;
+    return o.ccdLigandRestype && ccdRestype(ligands[k]) < UNK_AATYPE && parentLetter(ligands[k].code, "protein") && ligands[k].atoms.size() <= (size_t)DENSE;
+  };
+  for (size_t k = 0; k < ligands.size(); ++k) ligandTokens += freeResidue(k) ? 1 : (int)ligands[k].atoms.size();
   auto parentAatype = [&](const std::string& kind, char code) {
     if (kind == "protein") return aatypeFor(code);
     int a = nucleicAatypeFor(kind, code);
@@ -404,13 +423,22 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   standardMods.reserve(o.bonds.size() + o.atomize.size());
   struct Bonded { int chain, position, ligand; };
   std::vector<Bonded> ligandBonded;
-  if (o.atomizeLigandBonded)
+  // ...and so does openbind0, in the residue's own chain: OpenFold3's token bonds join atomised tokens alone. Not at a bond to
+  // a metal, which it drops before tokenising
+  auto nonMetal = [&](const BondEnd& l) {
+    static const std::set<int> elements = {5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 53};
+    const size_t at = l.asym - chains.size();
+    if (at < ligands.size()) for (auto& a : ligands[at].atoms) if (a.name == l.atom) return elements.count(a.element) > 0;
+    return false;
+  };
+  if (o.atomizeLigandBonded || o.atomizedBackboneBonds == 2)
     for (auto& bond : o.bonds) {
       const bool fromPoly = bond.from.asym < (int)chains.size();
       const BondEnd& p = fromPoly ? bond.from : bond.to;
       const BondEnd& l = fromPoly ? bond.to : bond.from;
       if (!(p.asym < (int)chains.size()) || !(l.asym >= (int)chains.size())) continue;
-      ligandBonded.push_back({p.asym, p.residue, l.asym});
+      if (o.atomizeLigandBonded) ligandBonded.push_back({p.asym, p.residue, l.asym});
+      else if (!p.hasAtom || p.atom.empty() || !nonMetal(l)) continue;   // (a bond that names no atom of it needs the whole token)
       if (modificationOf.count({p.asym, p.residue})) continue;
       if (p.residue < 1 || p.residue > (int)chains[p.asym].size()) continue;
       std::string code = standardCode(kinds[p.asym], chains[p.asym][p.residue - 1]);
@@ -430,6 +458,20 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     c.standard = true;
     standardMods.push_back({chain, position, c});
     modificationOf[{chain, position}] = &standardMods.back();
+  }
+  // ...and rf3 atomises an unknown amino acid, as it does every residue outside the twenty: the CCD's UNK
+  FeaturiseOptions::Mod unknown{};
+  if (o.atomizeLigandBonded) {
+    Component& c = unknown.component;
+    c.code = "UNK"; c.standard = true;
+    for (auto& a : unkCcdConformer().internal) {   // N, CA, C, O, CB, CG
+      CompAtom& atom = c.atoms.emplace_back();
+      atom.name = a.name; atom.element = a.element; atom.x = a.x; atom.y = a.y; atom.z = a.z;
+    }
+    c.bonds = {{0, 1, 1}, {1, 2, 1}, {2, 3, 2}, {1, 4, 1}, {4, 5, 1}};
+    for (int ci = 0; ci < (int)chains.size(); ++ci)
+      for (int at = 0; kinds[ci] == "protein" && at < (int)chains[ci].size(); ++at)
+        if (standardCode("protein", chains[ci][at]).empty()) modificationOf.insert({{ci, at + 1}, &unknown});
   }
 
   struct Residue { char code; std::string kind; bool terminal; bool modified; Component modification; int tokens; };
@@ -451,13 +493,26 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         for (auto& a : source.atoms) flagged = flagged || a.leaving;
         if (o.modifiedLeavingAtEnds && !flagged)
           for (auto& a : source.atoms) a.leaving = protein ? a.name == "OXT" : a.name == "OP3" || a.name == "O3P";
+        // (only boltz2, openbind0 and esmfold2 drop every flagged atom. The rest drop the link's own - OCS keeps its OD2, 8OG
+        // its OP2 - and all but protenix's lineage drop it unflagged too. Where the CCD flags another link atom, as for IAS, its flags stand)
+        if (!o.modifiedAsOneToken && !o.modifiedLeavingAtEnds && !o.modifiedTerminalLast) {
+          const std::string link = protein ? "OXT" : "OP3";
+          bool drops = false;
+          for (auto& a : source.atoms) if (a.name == link) drops = a.leaving || (!flagged && !o.protenixConformers);
+          std::set<int> gone;   // (...and the group at a declared bond, as for a ligand)
+          for (auto& bond : o.bonds)
+            for (const BondEnd* e : {&bond.from, &bond.to})
+              if (o.declaredBondLeavingAtoms && e->asym == ci && e->residue == at + 1)
+                for (int k : leavingGroups(source, 0, (int)source.atoms.size(), e->atom, 1)) gone.insert(k);
+          for (int k = 0; drops && k < (int)source.atoms.size(); ++k) source.atoms[k].leaving = source.atoms[k].name == link || gone.count(k);
+        }
         if (!protein && o.modifiedNucleotideKeepsOp3)   // (intellifold2, chai1: a modified nucleotide keeps its OP3)
           for (auto& a : source.atoms) if (a.name == "OP3") a.leaving = false;
         const bool endsHere = o.modifiedTerminalLast ? at == (int)chain.size() - 1 : (protein ? at == (int)chain.size() - 1 : at == 0);
         r.modification = polymerResidue(source, endsHere && !dropsTerminal
                                         && !o.modifiedAsOneToken && !o.modifiedLeavingAtEnds, protein ? "OXT" : "OP3");   // (boltz2: no terminal atom - featurise.js)
       }
-      char parent = r.modified ? parentLetter(r.modification.parent, kinds[ci]) : 0;
+      char parent = r.modified && !o.typedQueryRow ? parentLetter(r.modification.parent, kinds[ci]) : 0;
       r.code = parent ? parent : chain[at];
       r.terminal = (o.terminalAtoms == 1 || (o.terminalAtoms == 2 && protein) || dropsTerminal) ? false
                  : (protein ? at == (int)chain.size() - 1 : at == 0);
@@ -486,9 +541,15 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     std::map<int, int> copiesSeen;
     int residue = 0;
     for (size_t c = 0; c < chains.size(); ++c) {
+      std::string key = o.entityKey > 0 ? kinds[c] + ":" : "";
+      for (size_t w = 0; w < chains[c].size(); ++w) {
+        const Residue& r = residues[residue + w];
+        if (o.entityKey == 2 && r.modified && !r.modification.standard) key += "(" + r.modification.code + ")";
+        else key += chains[c][w];
+      }
       int entity = -1;
-      for (size_t k = 0; k < entityKeys.size(); ++k) if (entityKeys[k] == chains[c]) entity = (int)k;
-      if (entity < 0) { entity = (int)entityKeys.size(); entityKeys.push_back(chains[c]); }
+      for (size_t k = 0; k < entityKeys.size(); ++k) if (entityKeys[k] == key) entity = (int)k;
+      if (entity < 0) { entity = (int)entityKeys.size(); entityKeys.push_back(key); }
       int copy = copiesSeen[entity]++;
       for (size_t w = 0; w < chains[c].size(); ++w) {
         idAsym[residue] = (int)c; idEntity[residue] = entity; idSym[residue] = copy; withinChain[residue] = (int)w;
@@ -497,6 +558,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
   b.tokens = tokens;
+  // boltz2 keeps every atom of a one-token modified residue (a 5' GTP has 32): the batch's tokens are as wide as the largest
+  if (o.modifiedAsOneToken && o.wideTokens)
+    for (auto& r : residues) if (r.modified) b.dense = std::max(b.dense, ((int)r.modification.atoms.size() + 7) / 8 * 8);
+  const int DENSE = b.dense;
   b.aatype.assign(tokens, 0); b.refPos.assign(tokens * DENSE * 3, 0); b.refMask.assign(tokens * DENSE, 0);
   b.refElement.assign(tokens * DENSE, 0); b.refCharge.assign(tokens * DENSE, 0); b.refAtomNameChars.assign(tokens * DENSE * 4, 0);
   b.refSpaceUid.assign(tokens * DENSE, 0); b.residueIndex.assign(tokens, 0); b.tokenIndex.assign(tokens, 0);
@@ -531,6 +596,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         atoms = e ? (R.terminal ? &e->terminal : &e->internal) : &conformerFor('X', false);
       }
       for (auto& a : *atoms) {
+        if (o.ccdUnknownResidue == 2 && aatype == UNK_AATYPE && std::string(a.name) == "CG") continue;
         int flat = token * DENSE + a.slot;
         setAtom(flat, a.element, a.charge, a.x, a.y, a.z);
         std::string name = a.name;
@@ -616,7 +682,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     ++asym;
     ligandStart.push_back(ligandToken);
     auto parts = partsOf(ligand);
+    const bool oneToken = freeResidue(index);
     for (auto& part : parts) {
+      if (oneToken) { b.ligandSpans.push_back({ligandToken, 1, part.code, {}}); break; }
       LigandSpan span{ligandToken + part.from, part.count, part.code, {}};
       for (auto& bd : ligand.bonds)
         if (bd.from >= part.from && bd.from < part.from + part.count) span.bonds.push_back({bd.from - part.from, bd.to - part.from, bd.order});
@@ -638,6 +706,19 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     int copy = ++copiesOfEntity[entity];
     std::vector<int> uidOfPart;
     for (size_t p = 0; p < parts.size(); ++p) uidOfPart.push_back(space++);
+    if (oneToken) {
+      const int t = ligandToken++;
+      setToken(t, ccdRestype(ligand), 1, asym, polymerEntities + entity + 1, copy, -1);
+      for (int k = 0; k < (int)ligand.atoms.size(); ++k) {
+        const CompAtom& s = ligand.atoms[k];
+        setAtom(t * DENSE + k, s.element, s.charge, s.x, s.y, s.z);
+        writeAtomName(b.refAtomNameChars, t * DENSE + k, s.name, s.element, false);
+        realAtoms.push_back(t * DENSE + k);
+        if (k == 0 || s.name == (ligand.code == "GLY" ? "CA" : "CB")) pseudoBetaSlot[t] = k;
+      }
+      std::fill_n(b.refSpaceUid.begin() + t * DENSE, DENSE, uidOfPart[0]);
+      continue;
+    }
     for (size_t atom = 0; atom < ligand.atoms.size(); ++atom) {
       int t = ligandToken + (int)atom;
       const CompAtom& s = ligand.atoms[atom];
@@ -645,6 +726,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       for (size_t p = 0; p < parts.size(); ++p)
         if ((int)atom >= parts[p].from && (int)atom < parts[p].from + parts[p].count) { part = (int)p; break; }
       b.aatype[t] = UNK_AATYPE; b.residueIndex[t] = part + 1; b.tokenIndex[t] = t + 1;
+      if (o.atomizedUnknownRestype == 4 && !ligand.smiles)   // (openbind0 types every token by its residue name: a free GLU's too)
+        for (const char* kind : {"protein", "rna", "dna"})
+          if (char letter = parentLetter(parts[part].code, kind)) b.aatype[t] = parentAatype(kind, letter);
       b.asymId[t] = asym; b.entityId[t] = polymerEntities + entity + 1; b.symId[t] = copy; b.seqMask[t] = 1;
       int flat = t * DENSE;
       setAtom(flat, s.element, s.charge, s.x, s.y, s.z);
@@ -660,10 +744,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   struct Group { int base; const std::vector<CompBond>* bonds; };
   std::vector<Group> bondedGroups;
   for (auto& span : b.modifiedSpans) if (!span.oneToken) bondedGroups.push_back({span.from, &span.bonds});
-  {
-    int base = polymerTokens;
-    for (auto& l : ligands) { bondedGroups.push_back({base, &l.bonds}); base += (int)l.atoms.size(); }
-  }
+  for (size_t k = 0; k < ligands.size(); ++k) if (!freeResidue(k)) bondedGroups.push_back({ligandStart[k], &ligands[k].bonds});
   int chainCount = (int)chains.size();
   auto tokenOfEndpoint = [&](const BondEnd& e, const std::string& where) -> int {
     if (e.asym < 0) throw std::runtime_error(where + ": chain " + std::to_string(e.asym) + " is not one this batch has");
@@ -680,7 +761,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
     int global = e.residue - 1;
     for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
-    if (e.residue < 1 || global < 0 || global >= residueCount)
+    if (e.residue < 1 || e.residue > (int)chains[e.asym].size())
       throw std::runtime_error(where + ": residue " + std::to_string(e.residue) + " is past the end of chain " + std::to_string(e.asym));
     const ModifiedSpan* span = nullptr;
     for (auto& s : b.modifiedSpans) if (s.residue == global) { span = &s; break; }
@@ -749,6 +830,23 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     if (added && from == to) continue;
     declared.push_back({from, to, 5, added});
   }
+  // protenix and OpenDDE bond a terminal ACE or NME cap to its chain (_add_bonds_to_terminal_residues), and keep that as
+  // a token bond, declared or not
+  if (o.ccdLigandBackboneBonds)
+    for (auto& s : b.modifiedSpans) {
+      const int chain = chainOfResidue[s.residue], at = withinChain[s.residue], last = (int)chains[chain].size() - 1;
+      const int first = s.code == "ACE" && at == 0 ? s.residue : s.code == "NME" && at == last ? s.residue - 1 : -1;
+      if (first < 0 || last < 1 || kinds[chain] != "protein") continue;
+      auto tokenOf = [&](int residue, const char* atom) {
+        const int t = (int)(std::find(b.residueOfToken.begin(), b.residueOfToken.end(), residue) - b.residueOfToken.begin());
+        if (!residues[residue].modified) return t;
+        const auto& atoms = residues[residue].modification.atoms;
+        for (size_t k = 0; k < atoms.size(); ++k) if (atoms[k].name == atom) return t + (int)k;
+        return -1;
+      };
+      const int from = tokenOf(first, "C"), to = tokenOf(first + 1, "N");
+      if (from >= 0 && to >= 0) declared.push_back({from, to, 1, true});
+    }
   // rf3's charge on an atom a declared bond forms on (featurise.js declaredBondCharge)
   if (o.declaredBondCharge && !o.bonds.empty()) {
     std::vector<std::pair<BondEnd, int>> counted;
@@ -906,6 +1004,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
           return -1;
         };
         bool nucleic = residues[span.residue].kind != "protein";
+        if (nucleic && o.atomizedBackboneBonds == 3) continue;
         int nitrogen = slotOf(nucleic ? "P" : "N"), carbon = slotOf(nucleic ? "O3'" : "C");
         auto sameChain = [&](int r) { return r >= 0 && r < residueCount && chainOfResidue[r] == chainOfResidue[span.residue]; };
         auto link = [&](int a, int c) {
@@ -1055,7 +1154,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
   // boltz2's and rf3's alignment is the protein chains' (featurise.js proteinOnlyMsa): a nucleic chain gap past the
-  // query, a row that was only a nucleic chain's dropped; and boltz2 keeps no deletion (zeroDeletions)
+  // query, a row that was only a nucleic chain's dropped; and boltz2 keeps no deletion (zeroDeletions).
+  // (rf3's RNA rows come in afterwards, with its own pool: rf3_pool.h)
   if (o.proteinOnlyMsa) {
     for (int row = 1; row < sequences; ++row)
       for (int t = 0; t < polymerTokens; ++t)
@@ -1260,6 +1360,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   auto overrideConformer = [&](int t, const std::vector<RawConformer>& table) {
     if (share[{ b.asymId[t], b.residueIndex[t] }] > 1) return;
     if (b.aatype[t] < 0 || b.aatype[t] > 30) return;
+    // (boltz2's one-token modified residue reads UNK or N but keeps its own conformer, whole)
+    if (b.residueOfToken[t] >= 0 && residues[b.residueOfToken[t]].modified) return;
     const RawConformer* entry = nullptr;
     for (auto& e : table) if (std::string(e.residue) == NAMES[b.aatype[t]]) entry = &e;
     if (!entry) return;
@@ -1471,6 +1573,12 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
 
+  // protenix's add_cano_seq_resname on a ligand: GDP reads G. After the MSA and the conformers, which take it as UNK
+  if (o.ccdLigandRestype)
+    for (size_t k = 0; k < ligands.size(); ++k)
+      for (auto& p : partsOf(ligands[k]))
+        if (!standardComponentTexts().count(p.code))
+          std::fill_n(b.aatype.begin() + ligandStart[k] + p.from, p.count, ligands[k].residues.empty() ? ccdRestype(ligands[k]) : ccdRestype(p));
   b.isDna.assign(tokens, 0); b.isRna.assign(tokens, 0); b.isLigand.assign(tokens, 0); b.isModified.assign(tokens, 0);
   for (int t = 0; t < tokens; ++t) {
     int r = b.residueOfToken[t];
@@ -1479,6 +1587,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     b.isDna[t] = kind == "dna"; b.isRna[t] = kind == "rna";
   }
   for (auto& s : b.ligandSpans) std::fill(b.isLigand.begin() + s.from, b.isLigand.begin() + s.from + s.count, 1);
+  for (size_t k = 0; k < ligands.size(); ++k) if (freeResidue(k)) b.isLigand[ligandStart[k]] = 0;   // (it has a residue's frame)
   for (auto& s : b.modifiedSpans) std::fill(b.isModified.begin() + s.from, b.isModified.begin() + s.from + s.count, 1);
   for (int r : chainOfResidue) b.chainOfResidue.push_back((float)r);
   // rf3's chiral centres: every CCD stereocentre, each residue's keys in token order as dense slots, a key naming an atom
@@ -1513,7 +1622,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         // (a standard residue rf3 atomised for its ligand bond keeps its own table: the built-in standard components
         // carry no stereo column - featurise.js)
         if (whole.standard) {
-          auto st = chiralKeyTable().find(standardCode(residues[r].kind, residues[r].code));
+          auto st = chiralKeyTable().find(whole.code);
           if (st != chiralKeyTable().end()) for (auto& key : st->second) emit({key[0], key[1], key[2], key[3]}, where);
           continue;
         }
@@ -1532,6 +1641,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       for (auto& key : it->second) emit({key[0], key[1], key[2], key[3]}, where);
     }
     for (size_t k = 0; k < ligands.size(); ++k) {
+      if (freeResidue(k)) continue;
       const Component& ligand = ligands[k];
       const Component& whole = k < o.ligands.size() ? o.ligands[k] : ligand;
       auto placedParts = partsOf(ligand), wholeParts = partsOf(whole);

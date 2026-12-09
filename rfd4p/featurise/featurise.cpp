@@ -2040,9 +2040,13 @@ int run(int argc, char** argv) {
       return 1;
     }
     if (!Json::absent(spec.get("contig"))) contig = spec.get("contig")->s;
-    if (!Json::absent(spec.get("nsteps"))) nsteps = (int)spec.get("nsteps")->n;
+    if (const Json* v = spec.get("nsteps"); !Json::absent(v)) {
+      if (!(v->n >= 1 && v->n <= 100000)) { fprintf(stderr, "nsteps must be a number from 1 to 100000\n"); return 1; }
+      nsteps = (int)v->n;
+    }
     for (const char* k : {"recycleSchedule", "recycle_schedule"}) {
-      if (!Json::absent(spec.get(k))) recycleSchedule = spec.get(k)->s;
+      const Json* v = spec.get(k);
+      if (!Json::absent(v)) recycleSchedule = v->isNumber() ? rfd4p::yaml::keyText(*v) : v->s;
     }
     // `input` is a path or a list of them, and a relative one is the SPEC's (upstream's
     // `_resolve_input_path`), not the working directory's.
@@ -2098,7 +2102,9 @@ int run(int argc, char** argv) {
       }
     }
     // The job's `metrics_tags` (upstream's), which decide the design metrics `--metrics=` computes.
-    if (const Json* mt = spec.get("metrics_tags"); mt && !Json::absent(mt)) {
+    for (const char* k : {"metricsTags", "metrics_tags"}) {
+      const Json* mt = spec.get(k);
+      if (Json::absent(mt)) continue;
       if (!mt->isArray()) { fprintf(stderr, "metrics_tags must be a list\n"); return 1; }
       for (const Json& v : mt->a) {
         if (!v.isString()) { fprintf(stderr, "metrics_tags must be a list of strings\n"); return 1; }
@@ -2140,6 +2146,7 @@ int run(int argc, char** argv) {
           return 1;
         }
         if (tail != 0 && !(tail >= 1)) { fprintf(stderr, "tail_steps must be positive\n"); return 1; }
+        if (tail * mult > 1e9) { fprintf(stderr, "tail_steps or tail_step_multiplier is too large\n"); return 1; }
         m.schedule.tailSteps = (int)tail;
         m.schedule.tailMult = (int)mult;
         const Json* gt = mj->get("gt");
@@ -2166,10 +2173,21 @@ int run(int argc, char** argv) {
       rfd4p::validateSampler(sampler);
     }
     const Json* cond = spec.get("conditions");
+    // Any other shape would read as no selections, and the job would run without the condition.
+    auto misshapen = [](const Json& v, bool ok, const string& name) {
+      if (ok || (v.kind != Json::Bool && !v.isNumber() && v.s.empty() && v.a.empty() && v.o.empty())) return false;
+      fprintf(stderr, "%s: write a condition as \"conditions\": {NAME: {VALUE: [{\"select\": ...}, ...]}}\n", name.c_str());
+      return true;
+    };
+    // (`conditions: false` is none, as it is upstream; `C_IDX: false` is a condition without its selection)
+    const bool none = !cond || (cond->kind == Json::Bool && !cond->b) || (cond->isNumber() && cond->n == 0);
+    if (!none && misshapen(*cond, cond->isObject(), specPath)) return 1;
     if (cond && cond->isObject()) {
       for (const auto& [key, arms] : cond->o) {
+        if (misshapen(arms, arms.isObject(), key)) return 1;
         rfd4p::conditions::Arms ordered;
         for (const auto& [value, sels] : arms.o) {
+          if (misshapen(sels, sels.isArray(), key)) return 1;
           vector<rfd4p::conditions::Entry> entries;
           if (sels.isArray()) {
             for (const Json& e : sels.a) {
@@ -2730,6 +2748,8 @@ int run(int argc, char** argv) {
     int off = 0;
     for (const string& f : cfg.featsSeq) {
       if (f == "chirality") chirOff = off;
+      // (the other block that the sampler rewrites, where there are coordinate groups to permute)
+      if (f == "coord_group_seq" && crdUniq.size() > 1) g.meta("crdOff", off);
       off += seqFeatureDim(f);
     }
   }

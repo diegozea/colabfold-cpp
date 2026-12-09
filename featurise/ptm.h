@@ -47,12 +47,14 @@ inline Layout layout(const int* chainOf, const float* live, int n, const int* co
 }
 
 // the interface term's weights [nc][nc][bins]: 1 / (1 + centre^2 / d0^2) at d0 of the chain pair's tokens
-inline std::vector<float> tables(const Layout& L, const float* centres, int bins) {
+// (otherChains: at d0 of the tokens outside the anchor's chain, chai-1's ipTM)
+inline std::vector<float> tables(const Layout& L, const float* centres, int bins, bool otherChains = false) {
   const int nc = L.nc();
+  int total = 0; for (int c : L.count) total += c;
   std::vector<float> tab((size_t)std::max(nc, 1) * std::max(nc, 1) * bins, 0.f);
   for (int a = 0; a < nc; ++a)
     for (int b = 0; b < nc; ++b) {
-      const double d = d0(a == b ? L.count[a] : L.count[a] + L.count[b]);
+      const double d = d0(otherChains ? total - L.count[a] : a == b ? L.count[a] : L.count[a] + L.count[b]);
       for (int k = 0; k < bins; ++k) tab[((size_t)a * nc + b) * bins + k] = (float)(1 / (1 + (double)centres[k] * centres[k] / (d * d)));
     }
   return tab;

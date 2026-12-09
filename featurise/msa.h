@@ -144,9 +144,9 @@ inline std::string uniprotSpecies(const std::string& description) {
 }
 
 // chains.js pairA3msBySpecies: AF3's create_paired_features over per-chain paired A3Ms; empty (no value) when no
-// chain names a species
+// chain names a species. `picked` gets each paired row's record in every chain (-1: none)
 inline bool pairA3msBySpecies(const std::vector<std::string>& texts, bool anyLetter, const std::vector<bool>& pairable,
-                              std::string& out) {
+                              std::string& out, std::vector<std::vector<int>>* picked = nullptr) {
   const int maxHits = 600, maxRows = 8192;
   std::vector<A3m> al;
   for (auto& t : texts) al.push_back(parseA3m(t, anyLetter));
@@ -203,6 +203,43 @@ inline bool pairA3msBySpecies(const std::vector<std::string>& texts, bool anyLet
     if (!first && std::none_of(parts.begin(), parts.end(), [](char ch) { return ch >= 'A' && ch <= 'Z'; })) continue;
     out += ">" + (first ? std::string("query") : label) + "\n" + parts + "\n";
     first = false;
+  }
+  if (picked) *picked = std::move(selected);
+  return true;
+}
+
+// That pairing written back into each chain's own A3Ms, for the pools that read row k of every chain as one organism; a
+// hit with no partner joins its chain's unpaired rows. Only for raw hit lists: some row names two species, and the depths
+// are unequal (unless the pool refuses those) or at the pipeline's cap. Anything else stays as given, and returns false
+// (training: the lists are known to be raw, so either a row of two species or unequal depths is enough)
+inline bool rowAlignBySpecies(const std::vector<std::vector<int>>& picked, bool refusesUnequal, bool training,
+                              std::vector<std::string>& paired, std::vector<std::string>& unpaired) {
+  const int pipelineCap = 50000;             // (AF3's data/pipeline.py: its UniProt search's max_sequences)
+  std::vector<A3m> al;
+  for (auto& t : paired) al.push_back(t.empty() ? A3m{} : parseA3m(t, true));
+  std::set<int> depths;
+  std::map<int, std::string> speciesOf;      // each row's, in the first chain that names one
+  bool mixed = false;
+  for (auto& a : al) {
+    if (a.depth > 1) depths.insert(a.depth);
+    for (int row = 1; row < a.depth && !mixed; ++row) {
+      const std::string species = uniprotSpecies(a.descriptions[row]);
+      mixed = !species.empty() && speciesOf.emplace(row, species).first->second != species;
+    }
+  }
+  if (training ? !mixed && depths.size() < 2 : !mixed || (depths.size() > 1 ? refusesUnequal : *depths.begin() < pipelineCap)) return false;
+  for (size_t c = 0; c < al.size(); ++c) {
+    const A3m& a = al[c];
+    if (a.depth < 2) continue;
+    auto record = [&](int row) { return ">" + a.descriptions[row] + "\n" + a.raw[row] + "\n"; };
+    std::set<int> used;
+    paired[c].clear();
+    for (auto& row : picked) {
+      paired[c] += row[c] < 0 ? ">-\n" + std::string(a.length, '-') + "\n" : record(row[c]);
+      used.insert(row[c]);
+    }
+    unpaired[c] += unpaired[c].empty() ? record(0) : "\n";
+    for (int row = 1; row < a.depth; ++row) if (!used.count(row)) unpaired[c] += record(row);
   }
   return true;
 }
@@ -384,10 +421,10 @@ inline A3m pairedByHits(const A3m& paired, const std::vector<int>* chainOfColumn
 
 // msa-features.js dedupeUnpairedAgainstPaired: AF3's resolve_msa_overlaps on a complex - each chain's unpaired rows that
 // repeat its query or one of its paired rows (its own columns, code for code: `keyOf`) dropped, the chains stacked side
-// by side again
+// by side again. keepGapRows: in a job's own unpairedMsa a gap row holds a hand-paired row's place, and AF3 keeps it
 template <class KeyOf>
 inline A3m dedupeUnpairedAgainstPaired(const A3m& unpaired, const A3m* paired, const std::vector<int>* chainOfColumn,
-                                       KeyOf keyOf) {
+                                       KeyOf keyOf, bool keepGapRows = false) {
   struct Range { int chain, from, to; };
   std::vector<Range> ranges;
   for (int c = 0; c < unpaired.length; ++c) {
@@ -403,10 +440,11 @@ inline A3m dedupeUnpairedAgainstPaired(const A3m& unpaired, const A3m* paired, c
     std::vector<One> rows;
     for (int row = 1; row < unpaired.depth; ++row) {
       std::string seq = unpaired.sequences[row].substr(r.from, r.to - r.from);
-      if (seq.find_first_not_of('-') == std::string::npos) continue;          // (a pad)
+      if (!keepGapRows && seq.find_first_not_of('-') == std::string::npos) continue;          // (a pad)
       if (seen.count(keyOf(unpaired.sequences[row], r.from, r.to))) continue;
       rows.push_back({seq, std::vector<int>(unpaired.deletions[row].begin() + r.from, unpaired.deletions[row].begin() + r.to)});
     }
+    while (!rows.empty() && rows.back().seq.find_first_not_of('-') == std::string::npos) rows.pop_back();   // (pads either way)
     lists.push_back(std::move(rows));
   }
   int depth = 0;
@@ -565,7 +603,8 @@ inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::
         kept.depth = cap; kept.descriptions.resize(cap); kept.raw.resize(cap); kept.sequences.resize(cap); kept.deletions.resize(cap);
       }
     }
-    unpaired.a = dedupeUnpairedAgainstPaired(unpaired.a, pairedRows.ok ? &kept : nullptr, chainOfColumn, keyOf);
+    const bool fromJob = columnKinds != nullptr;      // (only a job's alignments name their columns' kinds)
+    unpaired.a = dedupeUnpairedAgainstPaired(unpaired.a, pairedRows.ok ? &kept : nullptr, chainOfColumn, keyOf, fromJob);
   }
   // (msa-features.js: the rows are AF3's whole 16384-row MSA - features.py's crop, paired to half - and the trunk
   // draws num_msa of them afresh every pass, shared/af3/msa-draw.js and msa_draw.h)

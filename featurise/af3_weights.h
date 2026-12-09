@@ -362,10 +362,12 @@ inline void confidenceWeights(Walk& w, const std::string& p) {
            {"distogramFeatProject", "distogram_feat_project/weights"}})
       T(r + path, "~_boltz2_reembed/" + name);
   } else {
-    // chai-1 blobs converted before af3-any-model's convention 3 (no `__meta__/__convention__` record - our pinned
-    // revision 3 is one) hold the confidence head's single->pair halves crossed: chai's first half varies along i, the
-    // RIGHT projection here (sokrypton/alphafold3 1e0d7f9 - against chai at fp32 the crossing was the head's whole gap,
-    // pae corr 0.919 -> 0.99997). Same names and shapes, so only the record tells them apart
+    // chai-1 blobs converted before af3-any-model's convention 3 hold the confidence head's single->pair halves crossed:
+    // chai's first half varies along i, the RIGHT projection here (sokrypton/alphafold3 1e0d7f9 - against chai at fp32
+    // the crossing was the head's whole gap, pae corr 0.919 -> 0.99997). Same names and shapes, so only the record tells
+    // them apart: the loader names `__meta__/__convention__` to this walk when the blob's int32 record is 3 or more. The
+    // pinned blob (HF 409646d) is stamped 3 and stored STRAIGHT - its right_target_feat_project is chai-lab's
+    // single_to_pair_proj first half (corr 1.0000), the half reshaped [b,n,1,c] - so it is not crossed
     const bool crossed = w.S.has(EVO + "/chai1_chain_entity") && !w.S.has("__meta__/__convention__");
     T(".leftTargetFeatProject", crossed ? "~_embed_features/right_target_feat_project/weights" : "~_embed_features/left_target_feat_project/weights");
     T(".rightTargetFeatProject", crossed ? "~_embed_features/left_target_feat_project/weights" : "~_embed_features/right_target_feat_project/weights");
