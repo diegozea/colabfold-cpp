@@ -364,6 +364,7 @@ inline atoms::AtomArray insertExpandableSegment(const atoms::AtomArray* in, int 
   for (auto& [key, v] : sentinel.ann.strings) {
     auto spec = tables::ANNOTATIONS_1BODY.find(key);
     v.assign(1, spec == tables::ANNOTATIONS_1BODY.end() ? string() : string(spec->second.text));
+    if (key == "condition_cath-label_1_residue") v[0] = "x.x.x.x";   // (the table has no text for it)
   }
   sentinel.ann.ints["annotation_expsegmin_1_residue"] = {segMin};
   sentinel.ann.ints["annotation_expsegmax_1_residue"] = {segMax};

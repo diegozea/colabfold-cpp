@@ -546,7 +546,8 @@ inline Annotations readAnnotations(const AtomSite& a, const Block& block,
     const tables::AnnotationSpec* spec = nullptr;
     tables::AnnotationSpec derived{"", 1, 0, ""};
     auto known = tables::ANNOTATIONS_1BODY.find(name);
-    if (known != tables::ANNOTATIONS_1BODY.end()) {
+    // (the table's CATH entry is the three-index form; in `_atom_site` the label is text, read below)
+    if (known != tables::ANNOTATIONS_1BODY.end() && known->second.cols == 1) {
       spec = &known->second;
     } else if (name.rfind("condition_sequence-probability-", 0) == 0) {
       derived = {"float", 1, NAN, ""};

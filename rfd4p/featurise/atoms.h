@@ -245,6 +245,7 @@ inline AtomArray concat(const vector<AtomArray>& parts) {
   out.site.selected.clear();
   auto fallback = [](const string& name) -> std::pair<double, string> {
     if (name == "_expseg_uid") return {-1, ""};
+    if (name == "condition_cath-label_1_residue") return {-1, "x.x.x.x"};   // (the table has no text for it)
     auto it = tables::ANNOTATIONS_1BODY.find(name);
     if (it != tables::ANNOTATIONS_1BODY.end()) return {it->second.fallback, it->second.text};
     if (name.rfind("condition_sequence-probability-", 0) == 0) return {NAN, ""};
