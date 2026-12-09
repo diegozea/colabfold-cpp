@@ -1058,7 +1058,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
   // boltz2's and rf3's alignment is the protein chains' (featurise.js proteinOnlyMsa): a nucleic chain gap past the
-  // query, a row that was only a nucleic chain's dropped; and boltz2 keeps no deletion (zeroDeletions)
+  // query, a row that was only a nucleic chain's dropped; and boltz2 keeps no deletion (zeroDeletions).
+  // (rf3's RNA rows come in afterwards, with its own pool: rf3_pool.h)
   if (o.proteinOnlyMsa) {
     for (int row = 1; row < sequences; ++row)
       for (int t = 0; t < polymerTokens; ++t)
