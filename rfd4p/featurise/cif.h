@@ -335,10 +335,10 @@ inline void deriveChemistry(AtomSite& a, const Block& block) {
     if (byChain.count(a.chainId[k])) continue;
     const string eid = std::to_string(a.labelEntityId[k]);
     string poly;
-    auto c2p = chainToPolyType.find(a.chainId[k]);
-    if (c2p != chainToPolyType.end()) poly = c2p->second;
-    if (poly.empty()) { auto e = entityPolyType.find(eid); if (e != entityPolyType.end()) poly = e->second; }
+    // The entity decides, as upstream: `pdbx_strand_id` holds AUTHOR chain ids and `chainId` is the label's.
+    if (auto e = entityPolyType.find(eid); e != entityPolyType.end()) poly = e->second;
     if (poly.empty()) { auto e = entityType.find(eid); if (e != entityType.end()) poly = e->second; }
+    if (poly.empty()) { auto e = chainToPolyType.find(a.chainId[k]); if (e != chainToPolyType.end()) poly = e->second; }
     int type = -1;
     if (!poly.empty()) {
       auto m = tables::MMCIF_CHAIN_TYPE_MAP.find(poly);
