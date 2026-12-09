@@ -74,7 +74,7 @@ inline std::string pdbText(const Batch& b, const std::vector<float>& positions,
   const auto& symbols = elementSymbols();
   std::map<int, std::string> componentOf;
   for (auto& s : b.ligandSpans) for (int k = 0; k < s.count; ++k) componentOf[s.from + k] = s.code;
-  for (auto& s : b.modifiedSpans) for (int k = 0; k < s.count; ++k) componentOf[s.from + k] = s.code;
+  for (auto& s : b.modifiedSpans) if (!s.standard) for (int k = 0; k < s.count; ++k) componentOf[s.from + k] = s.code;
   auto atomName = [&](int slot) {
     std::string name;
     for (int c = 0; c < 4; ++c) { int code = b.displayAtomNameChars[slot * 4 + c]; if (code > 0) name += (char)(code + 32); }
