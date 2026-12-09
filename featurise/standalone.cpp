@@ -63,7 +63,7 @@ ALIGNMENT (none by default: single sequence)
                            https://api.colabfold.com - your own, for one
   --a3m=<a.a3m>[,<b.a3m>]  one alignment per protein chain
   --paired-a3m=<...>       a complex's paired rows
-  --max-msa=1024           the rows a trunk pass reads, drawn afresh each pass (at most 1024: AlphaFold 3's num_msa)
+  --max-msa=1024           the rows a trunk pass reads, drawn afresh each pass (some models read more: af3/README.md)
 
 TEMPLATES (up to four slots)
   --template=<file>:<chain>[@<query chain>]
