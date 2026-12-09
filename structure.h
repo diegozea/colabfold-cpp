@@ -207,12 +207,13 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
   if (!links.empty()) {
     fprintf(f, "#\nloop_\n_struct_conn.id\n_struct_conn.conn_type_id\n");
     for (int p : {1, 2}) fprintf(f, "_struct_conn.ptnr%d_label_asym_id\n_struct_conn.ptnr%d_label_comp_id\n"
-      "_struct_conn.ptnr%d_label_seq_id\n_struct_conn.ptnr%d_auth_seq_id\n_struct_conn.ptnr%d_label_atom_id\n", p, p, p, p, p);
+      "_struct_conn.ptnr%d_label_seq_id\n_struct_conn.ptnr%d_auth_seq_id\n_struct_conn.ptnr%d_label_atom_id\n"
+      "_struct_conn.ptnr%d_auth_asym_id\n", p, p, p, p, p, p);   // (a glycan's sugars are told apart only by the auth ids)
     for (size_t k = 0; k < links.size(); ++k) {
       fprintf(f, "%zu covale", k + 1);
       for (size_t i : {links[k].first, links[k].second}) {
         const auto& a = atoms.at(i);
-        fprintf(f, " %s %s %s %d \"%s\"", a.chain.c_str(), a.comp.c_str(), labelSeq.at(i).c_str(), a.seq, a.name.c_str());
+        fprintf(f, " %s %s %s %d \"%s\" %s", a.chain.c_str(), a.comp.c_str(), labelSeq.at(i).c_str(), a.seq, a.name.c_str(), a.chain.c_str());
       }
       fprintf(f, "\n");
     }
