@@ -79,13 +79,14 @@ inline std::vector<std::string> splitLines(const std::string& text) {   // text.
   }
   return out;
 }
-// value.replace(/^['"]|['"]$/g, "")
+// a quoted value's quotes (an unquoted C1' keeps its prime)
 inline std::string stripQuotes(std::string v) {
-  if (!v.empty() && (v[0] == '\'' || v[0] == '"')) v.erase(0, 1);
+  if (v.empty() || (v[0] != '\'' && v[0] != '"')) return v;
+  v.erase(0, 1);
   if (!v.empty() && (v.back() == '\'' || v.back() == '"')) v.pop_back();
   return v;
 }
-// trimmed.match(/'[^']*'|"[^"]*"|\S+/g)
+// a line's values: a quoted one ends at the first such quote that a space follows ('C1'' is C1')
 inline std::vector<std::string> cifFields(const std::string& line) {
   std::vector<std::string> out;
   size_t i = 0;
@@ -93,6 +94,7 @@ inline std::vector<std::string> cifFields(const std::string& line) {
     char c = line[i];
     if (c == '\'' || c == '"') {
       size_t close = line.find(c, i + 1);
+      while (close < line.size() - 1 && !std::isspace((unsigned char)line[close + 1])) close = line.find(c, close + 1);
       if (close != std::string::npos) { out.push_back(line.substr(i, close - i + 1)); i = close + 1; continue; }
     }
     if (std::isspace((unsigned char)c)) { ++i; continue; }
@@ -104,14 +106,10 @@ inline std::vector<std::string> cifFields(const std::string& line) {
   return out;
 }
 struct CifLoop { std::vector<std::string> columns; std::vector<std::vector<std::string>> rows; };
-inline bool allHashOrSpace(const std::string& s) {
-  if (s.empty()) return false;
-  for (char c : s) if (c != '#' && !std::isspace((unsigned char)c)) return false;
-  return true;
-}
 inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
   CifLoop loop;
   std::vector<std::pair<std::string, std::string>> single;
+  std::vector<std::string> fields;   // (the row so far: it may run over several lines)
   bool inHeader = false, inBody = false;
   for (const auto& line : splitLines(text)) {
     std::string trimmed = trimWs(line);
@@ -132,7 +130,7 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
         }
       }
       loop.columns.push_back(parts[0]);
-      if (parts.size() > 1) {
+      if (parts.size() > 1 && parts[1][0] != '#') {
         std::string joined;
         for (size_t k = 1; k < parts.size(); ++k) joined += (k > 1 ? " " : "") + parts[k];
         single.emplace_back(parts[0], joined);
@@ -140,21 +138,24 @@ inline CifLoop loopOf(const std::string& text, const std::string& prefix) {
       inHeader = true;
       continue;
     }
-    if (!inHeader) continue;
-    if (trimmed.empty() || trimmed == "loop_" || allHashOrSpace(trimmed)) {
+    if (!inHeader || trimmed.empty() || trimmed[0] == '#') continue;   // (a blank line or a comment does not end a loop)
+    const std::string keyword = upper(trimmed.substr(0, 5));
+    if (keyword == "LOOP_") {
       if (inBody) break;
       continue;
     }
-    if (trimmed[0] == '_') break;
-    std::vector<std::string> fields;
-    for (auto& f : cifFields(trimmed)) fields.push_back(stripQuotes(f));
-    if (fields.size() != loop.columns.size()) {
-      if (inBody) break;
-      continue;
+    if (trimmed[0] == '_' || keyword == "DATA_") break;
+    if (!single.empty()) continue;
+    for (auto& f : cifFields(trimmed)) {
+      if (f[0] == '#') break;
+      fields.push_back(stripQuotes(f));
     }
     inBody = true;
-    loop.rows.push_back(fields);
+    if (fields.size() > loop.columns.size()) break;
+    if (fields.size() == loop.columns.size()) { loop.rows.push_back(fields); fields.clear(); }
   }
+  if (!fields.empty())
+    throw std::runtime_error(prefix + " row " + std::to_string(loop.rows.size() + 1) + " does not have one value for each of the " + std::to_string(loop.columns.size()) + " columns");
   if (loop.rows.empty() && !single.empty()) {
     std::vector<std::string> row;
     for (auto& item : loop.columns) {
