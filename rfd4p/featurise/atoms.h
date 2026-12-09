@@ -245,6 +245,7 @@ inline AtomArray concat(const vector<AtomArray>& parts) {
   out.site.selected.clear();
   auto fallback = [](const string& name) -> std::pair<double, string> {
     if (name == "_expseg_uid") return {-1, ""};
+    if (name == "condition_cath-label_1_residue") return {-1, "x.x.x.x"};   // (the table has no text for it)
     auto it = tables::ANNOTATIONS_1BODY.find(name);
     if (it != tables::ANNOTATIONS_1BODY.end()) return {it->second.fallback, it->second.text};
     if (name.rfind("condition_sequence-probability-", 0) == 0) return {NAN, ""};
@@ -538,8 +539,8 @@ inline void realizeExpandableSegments(AtomArray& a, PipelineRng& prng,
     for (const cif::Bond& b : a.bonds) {
       const int other = b.u == idx ? b.v : (b.v == idx ? b.u : -1);
       if (other < 0) continue;
-      if (other < idx) prevNeighbour = other;
-      else nextNeighbour = other;
+      if (other < idx) prevNeighbour = std::max(prevNeighbour, other);   // (the nearest on each side)
+      else if (nextNeighbour == -1 || other < nextNeighbour) nextNeighbour = other;
     }
     const int baseResId = a.site.resId[idx];
     const string chainIid =
@@ -583,7 +584,16 @@ inline void realizeExpandableSegments(AtomArray& a, PipelineRng& prng,
       }
       parts.push_back(std::move(suffix));
     }
+    // `slice` drops a bond that spans the sentinel (a ring closure, a covalent ligand) or ends on it.
+    // Upstream keeps both kinds, the second on the first new residue.
+    vector<cif::Bond> kept;
+    for (const cif::Bond& b : a.bonds) {
+      const int u = std::min(b.u, b.v), v = std::max(b.u, b.v);
+      const bool endsOnIt = (u == idx && v != nextNeighbour) || (v == idx && u != prevNeighbour);
+      if ((u < idx && v > idx) || (endsOnIt && segLen > 0)) kept.push_back({u, v > idx ? v + segLen - 1 : v, b.type});
+    }
     a = parts.empty() ? slice(a, 0, 0) : concat(parts);
+    a.bonds.insert(a.bonds.end(), kept.begin(), kept.end());
 
     if (segLen > 0) {
       if (prevNeighbour != -1) a.bonds.push_back({prevNeighbour, idx, tables::BT_SINGLE});
@@ -676,6 +686,10 @@ inline void annotateCovalentModificationsAndAtomize(AtomArray& a) {
 
   a.isCovalentModification.assign(n, 0);
   a.atomize.resize(n, 0);
+  // An annotated input may mark a standard residue in its own `atomize` column.
+  if (const auto marked = a.ann.ints.find("atomize"); marked != a.ann.ints.end()) {
+    for (size_t i = 0; i < n; ++i) a.atomize[i] |= marked->second[i];
+  }
   for (size_t r = 0; r < nRes; ++r) {
     const int s = starts[r], e = starts[r + 1];
     const bool atomise = !localLatentResidues().count(a.site.resName[s]) || a.atomize[s];

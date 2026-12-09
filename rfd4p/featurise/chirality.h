@@ -168,8 +168,9 @@ inline Stereo annotate(const cif::AtomSite& a, const vector<cif::Bond>& bonds,
       if (nbs.size() != 3 && nbs.size() != 4) continue;
       bool allSingle = true;
       for (const Edge& edge : nbs) allSingle = allSingle && edge.type == tables::BT_SINGLE;
-      if (!allSingle) continue;
       const int z = a.atomicNumber[c], q = a.charge[c];
+      // (a sulfoxide and a phosphine oxide are centres with a double bond)
+      if (!allSingle && z != 16 && !(z == 15 && nbs.size() == 4)) continue;
       if (nbs.size() == 3) {
         // Three heavy neighbours is sp3 only for a neutral carbon (one implicit hydrogen) or a
         // trivalent sulfur or phosphorus (a lone pair).
@@ -237,6 +238,12 @@ inline Stereo annotate(const cif::AtomSite& a, const vector<cif::Bond>& bonds,
         for (const Edge& e2 : adj[u]) if (e2.to != v) left.push_back(e2.to);
         for (const Edge& e2 : adj[v]) if (e2.to != u) right.push_back(e2.to);
         if (left.empty() || left.size() > 2 || right.empty() || right.size() > 2) continue;
+        // RDKit assigns no E/Z in a ring of fewer than eight atoms: `v` within five bonds of `left`.
+        std::set<int> reached(left.begin(), left.end());
+        for (int step = 0; step < 5; ++step) {
+          for (int x : std::set<int>(reached)) for (const Edge& e2 : adj[x]) if (e2.to != u) reached.insert(e2.to);
+        }
+        if (reached.count(v)) continue;
         auto label = [&](int i) {
           auto it = wlFull.find(i);
           return it == wlFull.end() ? string() : it->second;
