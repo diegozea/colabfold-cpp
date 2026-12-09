@@ -544,6 +544,25 @@ inline void applyOutputResidueNumbering(Batch& batch, Expanded& request, const R
   }
 }
 
+inline std::string a3mQuery(const std::string& text) { return parseA3m(text.substr(0, text.find("\n>", text.find("\n>") + 1)), true).sequences[0]; }
+
+// ColabFold's complex A3M ("#<lengths>\t<copies>", the paired block, then from ">101" each chain's own rows, padded with
+// gaps) as that block and one alignment a chain. False, and nothing changed, for any other file
+inline bool splitColabFoldA3m(std::vector<std::string>& unpaired, std::vector<std::string>& paired, const std::vector<std::string>& proteins) {
+  const std::string& text = unpaired[0];
+  const size_t header = text.find_first_not_of("#0123456789,\t"), at = text.find("\n>101\n");
+  if (at == std::string::npos || text[0] != '#' || text.find("\n>101\t102") != header) return false;
+  const std::string query = a3mQuery(text);
+  std::vector<int> lengths, ids;      // the chains that it covers (not the header's lengths, which a trimmed file may keep)
+  for (size_t c = 0, columns = 0; c < proteins.size() && columns < query.size(); ++c) {
+    lengths.push_back((int)proteins[c].size()); ids.push_back((int)c + 1);
+    columns += proteins[c].size();
+  }
+  paired = {text.substr(0, at + 1)};
+  unpaired = chaiSplitMerged(">query\n" + query + text.substr(at), lengths, ids);
+  return true;
+}
+
 inline Af3Export exportAf3(const Args& args) {
   Af3Export out;
   Entries& E = out.entries;
@@ -675,6 +694,9 @@ inline Af3Export exportAf3(const Args& args) {
     }
     if (jobAlignment && (hasU || hasP)) throw std::runtime_error("the job carries its alignments; --a3m would replace them");
     if (!jobAlignment && (hasU || hasP)) {
+      std::vector<std::string> proteins;
+      for (size_t i = 0; i < allChains.size(); ++i) if (allKinds[i] == "protein") proteins.push_back(allChains[i]);
+      if (!hasP && unpaired.size() == 1 && proteins.size() > 1) hasP = splitColabFoldA3m(unpaired, paired, proteins);
       alignment.present = true;
       if (!hasP && unpaired.size() == 1) alignment.single = unpaired[0];
       else {
