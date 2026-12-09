@@ -473,6 +473,7 @@ static int af3Client(Run& run) {
   // the input, featurised for the server's model, in a directory the server can read
   std::string in = tempDir();
   std::vector<std::string> extra = {"--no-weights", "--family=" + model};
+  if (WIDE_TOKENS) extra.push_back("--wide-tokens");
   Run probe = run; probe.model = model;
   for (auto& f : ccdFlag(probe)) extra.push_back(f);
   featuriseAf3Into(withAll(without(run.list, {"server"}), extra)(in), in);
@@ -586,6 +587,7 @@ static int af3(Run& run, int (*fold)(int, char**), const char* argv0) {
   for (auto& f : precisionFlag(run)) foldArgs.push_back(f);
   for (auto& f : without(run.foldFlags(), {"batch", "out"})) foldArgs.push_back(f);
   std::vector<std::string> extra = {"--no-weights", "--family=" + run.model};
+  if (WIDE_TOKENS) extra.push_back("--wide-tokens");
   for (auto& f : ccdFlag(run)) extra.push_back(f);
   // --serve=<dir>: stay up with this model's weights resident, folding each job handed to <dir> (by --server=<dir>):
   // which model, and which process, are written there for those commands to check

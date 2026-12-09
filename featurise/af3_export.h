@@ -4,6 +4,7 @@
 //
 //   af3-featurise <out dir> --family=<model> (--job=<AF3 job.json> | --sequence=<A:B> [--kinds= --ligands= --modify=])
 //                 [--max-msa=1024] [--seed=20260831] [--a3m=<one a chain> [--paired-a3m=...]]
+//                 [--wide-tokens]   (boltz2: keep a modified residue's atoms past 24, for a port that reads any batch.dense)
 #pragma once
 #include <optional>
 #include <cstdio>
@@ -940,6 +941,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
   for (auto& k : msaColumnKinds) if (k != "protein") o.msaCoversNucleic = true;
+  o.wideTokens = args.has("wide-tokens");
   Batch batch = featuriseProtein(sequence, o);
   // chai-1: with no alignment, or one holding nothing but each chain's query (ColabFold ebbd90d), an all-gap one; with
   // one, its own profile, single-sequence context and row deduplication (chai_msa.h)

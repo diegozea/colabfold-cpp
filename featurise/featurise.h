@@ -77,6 +77,7 @@ struct FeaturiseOptions {
   int atomizedUnknownRestype = 0;                 // 0 false, 1 an amino acid's, 2 "nucleic" (a base's too), 3 "chai" (a base's 30), 4 "aatype" (2 on the restype alone)
   int atomizedBackboneBonds = 0;                  // 0 none, 1 to every neighbour, 2 between two atomised residues alone, 3 as 1 in proteins alone
   bool modifiedAsOneToken = false;
+  bool wideTokens = false;                        // ...in more than DENSE slots where it needs them (--wide-tokens)
   // the alignment's rows (msa-features.js): a byte a code and a byte a deletion count (<= 127), as AF3 holds them
   std::vector<std::vector<int8_t>> msa;
   std::vector<std::vector<uint8_t>> deletionMatrix;
@@ -548,6 +549,10 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
   b.tokens = tokens;
+  // boltz2 keeps every atom of a one-token modified residue (a 5' GTP has 32): the batch's tokens are as wide as the largest
+  if (o.modifiedAsOneToken && o.wideTokens)
+    for (auto& r : residues) if (r.modified) b.dense = std::max(b.dense, ((int)r.modification.atoms.size() + 7) / 8 * 8);
+  const int DENSE = b.dense;
   b.aatype.assign(tokens, 0); b.refPos.assign(tokens * DENSE * 3, 0); b.refMask.assign(tokens * DENSE, 0);
   b.refElement.assign(tokens * DENSE, 0); b.refCharge.assign(tokens * DENSE, 0); b.refAtomNameChars.assign(tokens * DENSE * 4, 0);
   b.refSpaceUid.assign(tokens * DENSE, 0); b.residueIndex.assign(tokens, 0); b.tokenIndex.assign(tokens, 0);
