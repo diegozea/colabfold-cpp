@@ -220,6 +220,7 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
   if (originalResId.size() == n) a.site.resId = originalResId;
   // 🔴 ORDERED, because a later group's id depends on how many came before it.
   vector<std::pair<string, vector<int>>> pendingIndexGroups;
+  bool jobSetsGroups = false;
 
   for (const auto& [annotationName, values] : conditions) {
     // The registry, then the open-ended `C_SEQ_PROB_<token>` family (`resolveConditionSpec`):
@@ -392,6 +393,15 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
           if (!a.ann.strings.count(full)) a.ann.strings[full].assign(n, "x.x.x.x");
           const string cath = normalizeCatLabel(value);
           for (const int idx : indices) a.ann.strings[full][idx] = cath;
+        } else if (dtype == "int") {   // C_IDXGRP: the atoms not selected keep their default groups
+          const int group = atoi(value.c_str());
+          if (std::to_string(group) != value) {
+            fprintf(stderr, "%s takes a group number, not \"%s\".\n", annotationName.c_str(), value.c_str());
+            exit(1);
+          }
+          if (!a.ann.ints.count(full)) a.ann.ints[full] = atoms::defaultIndexGroups(a);
+          for (const int idx : indices) a.ann.ints[full][idx] = group;
+          jobSetsGroups = true;
         } else if (dtype == "float") {
           // A number, which a boolean is not and NaN is not either (`Number('abc')` wrote NaN,
           // which for a sequence probability means "unspecified", silently).
@@ -438,6 +448,18 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
   if (!pendingIndexGroups.empty()) {
     vector<int> groupIds = atoms::defaultIndexGroups(a);
     const vector<int>& isIndexed = a.ann.ints["condition_index_1_residue"];
+    // `sync_index_groups`: groups already given still divide the default ones. Without a C_IDXGRP they divide
+    // only unindexed atoms, since a contig's new segment is not in the input's group for its chain.
+    if (const auto given = a.ann.ints.find("condition_index-group_1_token"); given != a.ann.ints.end()) {
+      auto key = [&](size_t i) {
+        return std::make_pair(groupIds[i], isIndexed[i] && !jobSetsGroups ? 0 : given->second[i]);
+      };
+      std::map<std::pair<int, int>, int> rank;
+      for (size_t i = 0; i < n; ++i) rank[key(i)] = 0;
+      int count = 0;
+      for (auto& entry : rank) entry.second = count++;
+      for (size_t i = 0; i < n; ++i) groupIds[i] = rank[key(i)];
+    }
     int nextId = -1;
     for (const int v : groupIds) nextId = std::max(nextId, v);
     ++nextId;
