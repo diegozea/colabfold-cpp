@@ -358,7 +358,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   };
   struct Pass { int repeat; bool real = false; size_t slot = 0; int emptyAatype = 0; bool mean = false; };
   std::vector<Pass> passes;
-  std::vector<float> meanFeatures;            // the one-pass mean (rf3), dense, float32 as the JavaScript holds it
+  std::vector<float> meanFeatures;            // rf3's one pass, every slot merged: dense, float32 as the JavaScript holds it
   size_t pairs = (size_t)tokens * tokens;
   if (D.templateFeatureMeanOnePass) {
     std::vector<size_t> present;
@@ -372,13 +372,12 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       for (size_t at = 0; at < present.size(); ++at) {
         FusedRows rows = rowsFor(slots[present[at]]);
         for (size_t r = 0; r < pairs; ++r) {
+          if (meanFeatures[r * width + 64] > 0) continue;   // (rf3 reads ONE one-hot distogram: the first slot covering the pair)
           std::fill(row.begin(), row.end(), 0.0f);
           rows.fill((int)(r / tokens), (int)(r % tokens), row);
-          for (int c = 0; c < width; ++c)
-            meanFeatures[r * width + c] = at == 0 ? row[c] : (float)((double)meanFeatures[r * width + c] + row[c]);
+          std::copy(row.begin(), row.end(), meanFeatures.begin() + r * width);
         }
       }
-      for (auto& v : meanFeatures) v = (float)((double)v / present.size());
     }
     passes.push_back({N_TEMPLATES, false, 0, 0, true});
   } else {
