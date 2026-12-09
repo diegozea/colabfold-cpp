@@ -852,6 +852,21 @@ inline bool isPlanarRing(const Graph& g, const std::vector<int>& ring) {
   return true;
 }
 
+// each amide, thioamide, urea and carbamate as {O, C, N}: its nitrogen is trigonal and its C-N bond does not twist
+inline std::vector<std::array<int, 3>> amideGroups(const Graph& g, const std::vector<std::vector<Step>>& lists) {
+  std::vector<std::array<int, 3>> groups;
+  for (int c = 0; c < (int)g.atoms.size(); ++c) {
+    if (g.atoms[c].symbol != "C" || g.atoms[c].aromatic) continue;
+    for (auto& o : lists[c]) {
+      if (o.order != 2 || (g.atoms[o.atom].symbol != "O" && g.atoms[o.atom].symbol != "S")) continue;
+      for (auto& s : lists[c])
+        if (s.order == 1 && g.atoms[s.atom].symbol == "N" && lists[s.atom].size() > 1 && lists[s.atom].size() + g.atoms[s.atom].hydrogens == 3)
+          groups.push_back({o.atom, c, s.atom});
+    }
+  }
+  return groups;
+}
+
 inline Bounds distanceBounds(const Graph& g) {
   const double BOND_SLACK = 0.01, ANGLE_SLACK = 0.04, CHAIN_ANGLE_SLACK = (2.5 * M_PI) / 180, RING_ANGLE_SLACK = (1.2 * M_PI) / 180,
                RING_SLACK = 0.10, CLASH_FRACTION = 0.8, VSEPR_STRENGTH = 11;
@@ -911,6 +926,8 @@ inline Bounds distanceBounds(const Graph& g) {
   }
   const auto& sigma = B.sigma;
   const auto& pi = B.pi;
+  const auto amides = amideGroups(g, lists);
+  for (auto& amide : amides) B.pi[amide[2]] = 1;
   // cyclicRingAngles: the ring as a cyclic polygon of its own sides
   std::map<std::pair<int, int>, double> ringAngles;   // (ring size, atom) -> angle, the first ring that sets it
   for (auto& ring : rings) {
@@ -1066,6 +1083,12 @@ inline Bounds distanceBounds(const Graph& g) {
       double floor = jmin(1.0, B.upper[(size_t)i * n + j] * 0.5);
       B.lower[(size_t)i * n + j] = floor; B.lower[(size_t)j * n + i] = floor;
     }
+  for (auto [o, c, nitrogen] : amides) {     // a secondary amide outside a ring is trans
+    if (lists[nitrogen].size() != 2 || ringBond(rings, c, nitrogen)) continue;
+    int next = lists[nitrogen][lists[nitrogen][0].atom == c].atom;
+    double cis;
+    if (distanceAt(o, c, nitrogen, next, 0, cis)) setBound(o, next, 0, cis + 2 * ANGLE_SLACK);
+  }
   return B;
 }
 
@@ -1103,6 +1126,12 @@ inline std::vector<std::array<int, 4>> planarQuadruples(const Graph& g, const st
     for (int i = 0; i < m; ++i) q.push_back({r[i], r[(i + 1) % m], r[(i + 2) % m], r[(i + 3) % m]});
   }
   auto lists = adjacency(g);
+  for (auto [o, c, nitrogen] : amideGroups(g, lists)) {
+    if (smallestSharedRing(rings, c, nitrogen, nitrogen) == 4) continue;     // (a beta-lactam's nitrogen is pyramidal)
+    const auto& nb = lists[nitrogen];
+    q.push_back({o, c, nitrogen, nb[nb[0].atom == c].atom});
+    if (nb.size() == 3) q.push_back({nb[0].atom, nb[1].atom, nb[2].atom, nitrogen});
+  }
   for (int index = 0; index < (int)g.atoms.size(); ++index) {
     const Atom& a = g.atoms[index];
     int sigma = (int)lists[index].size() + (a.hasHydrogens ? a.hydrogens : 0);
@@ -1263,7 +1292,7 @@ inline void addVolumeGradient(const std::vector<double>& p, int a, int b, int c,
 struct Restraints { std::vector<std::array<int, 4>> planar; std::vector<std::array<int, 3>> linear; std::vector<Centre> chiral; };
 
 inline double boundsError(const std::vector<double>& p, const Bounds& B, const Restraints& R, std::vector<double>* gradient) {
-  const double PLANARITY_WEIGHT = 0.5, LINEARITY_WEIGHT = 0.5;
+  const double PLANARITY_WEIGHT = 0.05, LINEARITY_WEIGHT = 0.5;   // (stiffer planes stall the descent)
   int n = B.n;
   if (gradient) std::fill(gradient->begin(), gradient->end(), 0.0);
   double error = 0;
