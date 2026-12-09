@@ -60,7 +60,7 @@ struct TemplateStructure { bool hasChain = false; std::string chain; std::vector
 // a template's policy (template-input.js, dialect.js templatePolicyFor): how a modified residue reads - 0 its parent
 // (AF3), 1 an UNK holding its N ("unk_n"), 2 the hit dropped ("drop_hit"), 3 an UNK holding N/CA/C/CB ("unk_restype")
 // - and each residue's first altloc where altlocFirst
-struct TemplatePolicy { int modified = 0; bool altlocFirst = false; bool arginines = true; };
+struct TemplatePolicy { int modified = 0; bool altlocFirst = false; bool arginines = true; bool seqres = false; };
 inline bool isStandardAmino(const std::string& name) {
   static const std::set<std::string> s = {"ALA", "ARG", "ASN", "ASP", "CYS", "GLN", "GLU", "GLY", "HIS", "ILE", "LEU",
                                           "LYS", "MET", "PHE", "PRO", "SER", "THR", "TRP", "TYR", "VAL"};
@@ -198,7 +198,7 @@ inline TemplateStructure chainResidues(const std::string& text, const std::strin
 }
 
 // cpu/design/mpnn/pdb.js parseCIFAtoms: the first _atom_site loop's first model
-struct CifAtom { bool hetero; std::string name, altLoc, resName, chain; double resSeq, labelSeq; std::string iCode; double x, y, z, occupancy; };
+struct CifAtom { bool hetero; std::string name, altLoc, resName, chain; double resSeq, labelSeq; std::string iCode; double x, y, z, occupancy; std::string entity; };
 inline std::vector<CifAtom> parseCifAtoms(const std::string& text) {
   std::vector<std::string> lines;
   { size_t s = 0, e; while ((e = text.find('\n', s)) != std::string::npos) { lines.push_back(text.substr(s, e - s)); s = e + 1; } lines.push_back(text.substr(s)); }
@@ -248,6 +248,7 @@ inline std::vector<CifAtom> parseCifAtoms(const std::string& text) {
       a.chain = pick("auth_asym_id", pick("label_asym_id", "A"));
       a.resSeq = jsParseInt(pick("auth_seq_id", pick("label_seq_id", "0")));
       a.labelSeq = jsParseInt(pick("label_seq_id", "."));
+      a.entity = pick("label_entity_id", "");
       a.iCode = iCode == "." || iCode == "?" ? "" : iCode;
       a.x = jsParseFloat(pick("Cartn_x", "0")); a.y = jsParseFloat(pick("Cartn_y", "0")); a.z = jsParseFloat(pick("Cartn_z", "0"));
       double occ = jsParseFloat(pick("occupancy", "1"));
@@ -257,6 +258,46 @@ inline std::vector<CifAtom> parseCifAtoms(const std::string& text) {
     i = j;
   }
   return atoms;
+}
+
+// _entity_poly_seq: an entity's whole sequence, unresolved residues included - {entity: [(num, mon_id)]}, the first
+// monomer where a position is heterogeneous (AF3's template reader takes the full sequence, not only the resolved atoms)
+inline std::map<std::string, std::vector<std::pair<int, std::string>>> parseCifPolySeq(const std::string& text) {
+  std::map<std::string, std::vector<std::pair<int, std::string>>> out;
+  std::vector<std::string> lines;
+  { size_t s = 0, e; while ((e = text.find('\n', s)) != std::string::npos) { lines.push_back(text.substr(s, e - s)); s = e + 1; } lines.push_back(text.substr(s)); }
+  static const std::regex TOKEN(R"('[^']*'|"[^"]*"|\S+)");
+  for (size_t i = 0; i < lines.size(); ++i) {
+    if (trimWs(lines[i]) != "loop_") continue;
+    size_t j = i + 1;
+    std::vector<std::string> columns;
+    while (j < lines.size() && trimWs(lines[j]).compare(0, 1, "_") == 0) {
+      std::string t = trimWs(lines[j]);
+      columns.push_back(t.substr(0, t.find_first_of(" \t\r\n\f\v")));
+      ++j;
+    }
+    if (columns.empty() || columns[0].compare(0, 17, "_entity_poly_seq.") != 0) continue;
+    int ce = -1, cn = -1, cm = -1;
+    for (size_t k = 0; k < columns.size(); ++k) {
+      if (columns[k] == "_entity_poly_seq.entity_id") ce = (int)k;
+      if (columns[k] == "_entity_poly_seq.num") cn = (int)k;
+      if (columns[k] == "_entity_poly_seq.mon_id") cm = (int)k;
+    }
+    if (ce < 0 || cn < 0 || cm < 0) continue;
+    std::set<std::pair<std::string, int>> seen;
+    for (; j < lines.size(); ++j) {
+      std::string line = trimWs(lines[j]);
+      if (line.empty() || line[0] == '#' || line[0] == '_' || line.compare(0, 5, "loop_") == 0) break;
+      std::vector<std::string> row;
+      for (auto it = std::sregex_iterator(line.begin(), line.end(), TOKEN); it != std::sregex_iterator(); ++it) row.push_back(it->str());
+      if (row.size() < columns.size()) continue;
+      int num = (int)jsParseInt(row[cn]);
+      if (!seen.insert({row[ce], num}).second) continue;
+      out[row[ce]].push_back({num, upper(row[cm])});
+    }
+    i = j - 1;
+  }
+  return out;
 }
 
 inline TemplateStructure residuesFromCif(const std::string& text, const std::string* chain, const TemplatePolicy& policy = {}) {
@@ -289,6 +330,29 @@ inline TemplateStructure residuesFromCif(const std::string& text, const std::str
     if (!r->atom(a.name)) r->atoms.push_back({a.name, {a.x, a.y, a.z}});
   }
   for (auto& r : s.residues) finishResidue(r, policy.arginines);
+  // (AF3: the chain's unresolved residues too, from its entity's _entity_poly_seq - each with its restype and no atoms,
+  // numbered by label_seq_id so a job's templateIndices reach it; the resolved residues keep their order)
+  if (policy.seqres && !s.residues.empty()
+      && std::all_of(s.residues.begin(), s.residues.end(), [](const TemplateResidue& r) { return r.hasLabel; })) {
+    std::string entity;
+    for (auto& a : atoms) if (hasWanted && a.chain == wanted && !a.entity.empty()) { entity = a.entity; break; }
+    auto seq = parseCifPolySeq(text);
+    auto it = seq.find(entity);
+    if (!entity.empty() && it != seq.end()) {
+      std::set<int> have;
+      for (auto& r : s.residues) have.insert(r.labelSeq);
+      for (auto& [num, mon] : it->second) {
+        if (have.count(num)) continue;
+        TemplateResidue nr;
+        nr.number = "seqres:" + std::to_string(num);
+        nr.hasLabel = true; nr.labelSeq = num;
+        nr.code = residueCode(mon); nr.resName = mon;
+        s.residues.push_back(nr);
+      }
+      std::stable_sort(s.residues.begin(), s.residues.end(),
+                       [](const TemplateResidue& a, const TemplateResidue& b) { return a.labelSeq < b.labelSeq; });
+    }
+  }
   s.hasChain = hasWanted;
   s.chain = wanted;
   for (auto& r : s.residues) s.sequence += r.code;

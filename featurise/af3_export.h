@@ -176,6 +176,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     o.tokenOf = &tokenOf;
     o.mapping = p.hasMapping ? &p.mapping : nullptr;
     o.policy.modified = D.templateModified; o.policy.altlocFirst = D.templateAltlocFirst;
+    o.policy.seqres = D.name == "alphafold3";   // (AF3 reads a template chain's whole sequence: an unresolved residue keeps its restype)
     Built b = buildTemplate(o);
     if (b.dropped) {
       out.said.push_back("template " + std::to_string(k) + ": " + p.label + " dropped (this model reads no hit with a modified residue)");
@@ -367,6 +368,13 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     if (p.real) {
       const TemplateSlot& slot = slots[p.slot].slot;
       std::vector<int> aatype = slot.aatype;
+      if (D.name == "alphafold3") {
+        // AF3 pads a chain this template does not cover with zeros (empty_template_features, _pad_to), not the gap; an
+        // unaligned residue of a covered chain stays the gap
+        std::set<int> coveredChain;
+        for (int t = 0; t < tokens; ++t) if (aatype[t] != GAP_AATYPE) coveredChain.insert(batch.asymId[t]);
+        for (int t = 0; t < tokens; ++t) if (!coveredChain.count(batch.asymId[t])) aatype[t] = 0;
+      }
       if (D.chaiTemplates || D.templateGapWhereNoAtoms)
         for (int t = 0; t < tokens; ++t) {
           bool any = false;
@@ -409,6 +417,16 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       E.t(q + ".pseudoBetaMask2d", g.pseudoBetaMask2d);
       E.t(q + ".unitVector", g.unitVector);
       E.t(q + ".backboneMask2d", g.backboneMask2d);
+      if (D.chaiTemplates) {
+        // chai-1 masks each template's stack output by template_mask_i & template_mask_j (its trunk: template_input_masks
+        // & token_pair_mask), template_mask = restype != gap - a resolved, aligned residue, the CB or not, and NO chain
+        // term (the same-chain factor is only in its mask FEATURES). Resolved = has atoms here, as chai's own hit
+        // sequence leaves the unresolved residues out.
+        const auto coverage = coverageOf(slots[p.slot].slot, tokens);
+        std::vector<float> mask(pairs);
+        for (int i = 0; i < tokens; ++i) for (int j = 0; j < tokens; ++j) mask[(size_t)i * tokens + j] = coverage[i] * coverage[j];
+        E.t(q + ".coverageMask2d", mask);
+      }
     }
   }
   E.m("template.passes", (double)passes.size());
