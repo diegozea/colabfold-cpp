@@ -702,6 +702,9 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
       for (size_t p = 0; p < parts.size(); ++p)
         if ((int)atom >= parts[p].from && (int)atom < parts[p].from + parts[p].count) { part = (int)p; break; }
       b.aatype[t] = UNK_AATYPE; b.residueIndex[t] = part + 1; b.tokenIndex[t] = t + 1;
+      if (o.atomizedUnknownRestype == 4 && !ligand.smiles)   // (openbind0 types every token by its residue name: a free GLU's too)
+        for (const char* kind : {"protein", "rna", "dna"})
+          if (char letter = parentLetter(parts[part].code, kind)) b.aatype[t] = parentAatype(kind, letter);
       b.asymId[t] = asym; b.entityId[t] = polymerEntities + entity + 1; b.symId[t] = copy; b.seqMask[t] = 1;
       int flat = t * DENSE;
       setAtom(flat, s.element, s.charge, s.x, s.y, s.z);
