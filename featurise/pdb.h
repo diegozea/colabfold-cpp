@@ -126,7 +126,15 @@ inline std::string pdbText(const Batch& b, const std::vector<float>& positions,
     }
   };
   for (auto& s : b.ligandSpans) bondsOf(s.from, s.bonds);
-  for (auto& s : b.modifiedSpans) bondsOf(s.from, s.bonds);
+  for (auto& s : b.modifiedSpans) {
+    if (!s.oneToken) { bondsOf(s.from, s.bonds); continue; }
+    const int first = serialOfToken[s.from];     // (one token: a bond's ends are its slots, not the tokens after it)
+    for (auto& bd : s.bonds) {
+      if (bd.from >= b.dense || bd.to >= b.dense) continue;
+      partners[first + bd.from].push_back(first + bd.to);
+      partners[first + bd.to].push_back(first + bd.from);
+    }
+  }
   for (auto& [atom, bonded] : partners)
     for (size_t start = 0; start < bonded.size(); start += 4) {
       // (a serial is five digits: past 99,999 atoms it wraps - as every serial field here - so the columns stay where
