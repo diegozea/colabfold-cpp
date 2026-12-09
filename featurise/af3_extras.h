@@ -204,9 +204,10 @@ inline void addStructural(Entries& e, const Batch& b) {
   s.residueOfToken = take(b.residueOfToken);
   s.seqMask.resize(n);
   for (int i = 0; i < n; ++i) s.seqMask[i] = b.seqMask[L.parent[i]];
+  // the residue batch's atom windows: OpenDDE cuts them once, zero-padded, on the residues' atom order (OXT last)
   std::vector<int> realAtoms;
-  for (int i = 0; i < size; ++i) if (s.refMask[i] != 0) realAtoms.push_back(i);
-  atomGathers(s, realAtoms, L.pseudoBetaSlot, false, false);
+  for (int slot : L.residueAtomGather) if (slot >= 0) realAtoms.push_back(slot);
+  atomGathers(s, realAtoms, L.pseudoBetaSlot, true, false);
   std::vector<float> bondMatrix((size_t)n * n, 0);
   if (b.hasBonds) {
     for (int i = 0; i < n; ++i)
