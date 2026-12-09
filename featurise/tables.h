@@ -68,6 +68,7 @@ struct FamilyFlags {             // (dialect.h familyFlagsOf: each field from it
   bool emptyTemplateGapAll;         // opendde_v2 (OpenDDE 2.0.0): with no template anywhere, EVERY slot GAP - 1.1.0 gaps one
   bool unknownMasked;               // opendde_v2: an unknown polymer residue a masked position - no MSA or template identity
   bool msaFree;                     // helico: no MSA module, and the profile and deletion mean zero (no alignment signal)
+  bool ccdIdealConformers;          // helico: standard residues on the CCD's ideal coordinates (the dictionary's own)
 };
 // shared/af3/featurise/boltz2-conformers.js: a residue's stored atoms in Boltz-2's raw frame
 struct RawAtom { const char* name; double x, y, z; };

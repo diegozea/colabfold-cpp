@@ -41,8 +41,8 @@ MODELS (--model=)
                  (chai1 also downloads ESM2 3B, 2.5 GB)
   opendde_v2     OpenDDE-v2 (Aureka, OpenDDE-v2 Community License): free for research and internal use; running it
                  as a service for others needs prior notice to Aureka (ai@aureka.com)
-  helico         Helico (Apache-2.0): Protenix v1 conditioned on a contact map instead of an alignment (--contacts=);
-                 its weights are not published - converted ones are read from <weights-dir>/af3am-helico/
+  helico         Helico (Open-Athena, Apache-2.0): Protenix v1 conditioned on a residue contact map instead of an
+                 alignment (--contacts=); takes no alignment and no template
 
 INPUT
   --job=<job.json>         an AlphaFold 3 job file, either dialect: proteins, DNA, RNA, ligands (CCD or SMILES),

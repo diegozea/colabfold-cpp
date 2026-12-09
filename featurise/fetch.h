@@ -78,9 +78,8 @@ inline const std::vector<BlobEntry>& blobTable() {
     {"openbind0", "openfold3/openbind0.int8.bin.zst", r2},
     {"opendde", "opendde/opendde.int8.bin.zst", r2},
     {"opendde_v2", "opendde/opendde_v2.int8.bin.zst", opendde2},
-    // Helico (timodonnell/helico, Apache-2.0): colabfold-jax converters/helico.py's float32 blob - NOT YET PUBLISHED, so
-    // it is read from <weights-dir>/af3am-helico/ where it was put by hand and never fetched (blob() refuses)
-    {"helico", "helico/helico.bin.zst", "unpublished"},
+    // Helico (Open-Athena, Apache-2.0): int8 at the commit that published it (af3-any-model converters/helico.py)
+    {"helico", "helico/helico.int8.bin.zst", "033ef45e33bfad72476e240ece6a8c78630399bb"},
     // Mol-1 (Molence Bio, Apache-2.0): int8 at the commit that published it
     {"mol1", "mol1/mol1.int8.bin.zst", "1b41e3337b861081c321420c3f4a40ff9e2a6044"},
     {"esm2", "lm/esm2.bin.zst", r2},                // (chai-1's ESM2 3B: int8 as published, its only form)
@@ -210,10 +209,6 @@ inline std::string blob(const std::string& root, const std::string& name) {
   std::string url = AF3_ANY_MODEL + entry->commit + "/" + file;
   // 🔴 A BLOB REMEMBERS WHICH COMMIT IT CAME FROM (<dir>/.source), as a bundle does: a new revision keeps the file name,
   // so without it a re-pin would fold with the old bytes for ever. A blob with no .source predates it and is r2's.
-  if (entry->commit == "unpublished") {
-    if (exists(path)) return dest;
-    throw std::runtime_error(name + "'s blob is not published: convert it (colabfold-jax converters/helico.py) and put it at " + path);
-  }
   const std::string companion = entry->companion.empty() ? "" : dest + "/" + entry->companion.substr(entry->companion.rfind('/') + 1);
   auto current = [&] {
     return exists(path) && (companion.empty() || exists(companion)) &&
