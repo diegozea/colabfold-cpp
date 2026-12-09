@@ -73,7 +73,7 @@ struct FeaturiseOptions {
   bool nativeNonproteinMsa = false;               // opendde, protenix: a ligand UNK in the MSA and profile, a nucleic chain's gap rows its query
   bool atomizedElementNames = false, atomizedUnknownMsa = false;
   int atomizedUnknownRestype = 0;                 // 0 false, 1 an amino acid's, 2 "nucleic" (a base's too), 3 "chai" (a base's 30), 4 "aatype" (2 on the restype alone)
-  int atomizedBackboneBonds = 0;                  // 0 none, 1 to every neighbour, 2 between two atomised residues alone
+  int atomizedBackboneBonds = 0;                  // 0 none, 1 to every neighbour, 2 between two atomised residues alone, 3 as 1 in proteins alone
   bool modifiedAsOneToken = false;
   // the alignment's rows (msa-features.js): a byte a code and a byte a deletion count (<= 127), as AF3 holds them
   std::vector<std::vector<int8_t>> msa;
@@ -939,6 +939,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
           return -1;
         };
         bool nucleic = residues[span.residue].kind != "protein";
+        if (nucleic && o.atomizedBackboneBonds == 3) continue;
         int nitrogen = slotOf(nucleic ? "P" : "N"), carbon = slotOf(nucleic ? "O3'" : "C");
         auto sameChain = [&](int r) { return r >= 0 && r < residueCount && chainOfResidue[r] == chainOfResidue[span.residue]; };
         auto link = [&](int a, int c) {
