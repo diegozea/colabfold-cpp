@@ -1286,6 +1286,8 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   auto overrideConformer = [&](int t, const std::vector<RawConformer>& table) {
     if (share[{ b.asymId[t], b.residueIndex[t] }] > 1) return;
     if (b.aatype[t] < 0 || b.aatype[t] > 30) return;
+    // (boltz2's one-token modified residue reads UNK or N but keeps its own conformer, whole)
+    if (b.residueOfToken[t] >= 0 && residues[b.residueOfToken[t]].modified) return;
     const RawConformer* entry = nullptr;
     for (auto& e : table) if (std::string(e.residue) == NAMES[b.aatype[t]]) entry = &e;
     if (!entry) return;
