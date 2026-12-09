@@ -563,6 +563,24 @@ inline bool splitColabFoldA3m(std::vector<std::string>& unpaired, std::vector<st
   return true;
 }
 
+// the chains that a ColabFold A3M holds: each distinct one once, if that is its width (else all, for the query check to judge)
+inline std::vector<std::string> colabFoldChains(const std::string& text, const std::vector<std::string>& proteins) {
+  std::vector<std::string> distinct;
+  size_t columns = 0;
+  for (auto& p : proteins) if (!std::count(distinct.begin(), distinct.end(), p)) { distinct.push_back(p); columns += p.size(); }
+  return text[0] == '#' && a3mQuery(text).size() == columns ? distinct : proteins;
+}
+
+// the held chains' alignments (merged, or one each) as one for each protein chain: a copy takes its own chain's rows
+inline void spreadOverCopies(std::vector<std::string>& a3ms, const std::vector<std::string>& held, const std::vector<std::string>& proteins) {
+  if (a3ms.empty() || held == proteins) return;
+  std::vector<int> lengths, ids;
+  for (auto& p : held) { lengths.push_back((int)p.size()); ids.push_back((int)lengths.size()); }
+  const std::vector<std::string> own = a3ms.size() == held.size() ? a3ms : chaiSplitMerged(a3ms[0], lengths, ids, true);
+  a3ms.clear();
+  for (auto& p : proteins) a3ms.push_back(own[std::find(held.begin(), held.end(), p) - held.begin()]);
+}
+
 inline Af3Export exportAf3(const Args& args) {
   Af3Export out;
   Entries& E = out.entries;
@@ -696,7 +714,12 @@ inline Af3Export exportAf3(const Args& args) {
     if (!jobAlignment && (hasU || hasP)) {
       std::vector<std::string> proteins;
       for (size_t i = 0; i < allChains.size(); ++i) if (allKinds[i] == "protein") proteins.push_back(allChains[i]);
-      if (!hasP && unpaired.size() == 1 && proteins.size() > 1) hasP = splitColabFoldA3m(unpaired, paired, proteins);
+      if (!hasP && unpaired.size() == 1 && proteins.size() > 1) {
+        const std::vector<std::string> held = colabFoldChains(unpaired[0], proteins);
+        hasP = splitColabFoldA3m(unpaired, paired, held);
+        spreadOverCopies(unpaired, held, proteins);
+        spreadOverCopies(paired, held, proteins);
+      }
       alignment.present = true;
       if (!hasP && unpaired.size() == 1) alignment.single = unpaired[0];
       else {
