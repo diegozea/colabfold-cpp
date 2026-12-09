@@ -57,7 +57,7 @@ inline vector<int> defaultCoordinateGroups(const atoms::AtomArray& a) {
 
 /** `CoordinateGroup.set_annotation`'s checks, as spec.js's `assertCoordinateGroups` has them. */
 inline void assertCoordinateGroups(atoms::AtomArray& a, const vector<int>& groups,
-                                   const vector<int>& old, bool clear = false) {
+                                   const vector<int>& old) {
   const size_t n = a.n();
   auto refuse = [](const char* why) {
     fprintf(stderr, "%s\n", why);
@@ -91,15 +91,9 @@ inline void assertCoordinateGroups(atoms::AtomArray& a, const vector<int>& group
     for (size_t i = 0; i < n && same; ++i) same = (groups[i] == gid) == (old[i] == p);
     if (same) for (size_t i = 0; i < n; ++i) if (groups[i] == gid) preserved[i] = 1;
   }
+  // A group whose members changed loses its saved targets, and takes new ones from the structure.
   for (size_t i = 0; i < n; ++i) {
-    if (!preserved[i] && !unset3(&pit->second[i * 3])) {
-      if (clear) {
-        for (int c = 0; c < 3; ++c) pit->second[i * 3 + c] = NAN;
-      } else {
-        refuse("Coordinate group membership changes invalidate saved C_INTCRD targets; use "
-               "on_internal_coord_mismatch='clear' to discard affected targets.");
-      }
-    }
+    if (!preserved[i]) for (int c = 0; c < 3; ++c) pit->second[i * 3 + c] = NAN;
   }
 }
 
@@ -320,7 +314,7 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
             if (active || crdGrp[idx] <= 0) crdGrp[idx] = defGrp[idx];
           }
           // `set_absolute_coordinate_conditioning` (spec.js has the note).
-          assertCoordinateGroups(a, crdGrp, before, true);
+          assertCoordinateGroups(a, crdGrp, before);
           a.ann.ints["condition_CoordinateGroup_1_atom"] = crdGrp;
         } else if (dtype == "seq") {
           // 🔴 TRUE OR FALSE AND NOTHING ELSE: a sequence condition copies the residue's own
