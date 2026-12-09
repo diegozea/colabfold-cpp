@@ -705,7 +705,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
     int global = e.residue - 1;
     for (int before = 0; before < e.asym; ++before) global += (int)chains[before].size();
-    if (e.residue < 1 || global < 0 || global >= residueCount)
+    if (e.residue < 1 || e.residue > (int)chains[e.asym].size())
       throw std::runtime_error(where + ": residue " + std::to_string(e.residue) + " is past the end of chain " + std::to_string(e.asym));
     const ModifiedSpan* span = nullptr;
     for (auto& s : b.modifiedSpans) if (s.residue == global) { span = &s; break; }
