@@ -43,7 +43,7 @@ struct CompGraph {
   std::vector<std::string> names, elements; std::vector<bool> leaving;
   std::vector<std::array<std::string, 3>> bonds;   // atom_id_1, atom_id_2, value_order (upper-cased)
 };
-struct CompPart { std::string code; int from, count; bool glycan = false; CompGraph graph; };
+struct CompPart { std::string code; int from, count; bool glycan = false; CompGraph graph; std::string type, oneLetter; };
 struct Component {
   std::string code;
   std::vector<CompAtom> atoms;
@@ -317,7 +317,7 @@ inline Component ligandChain(const std::vector<Component>& components) {
   Component out;
   for (auto& comp : components) {
     int from = (int)out.atoms.size();
-    out.residues.push_back({comp.code, from, (int)comp.atoms.size(), comp.glycan, comp.graph});
+    out.residues.push_back({comp.code, from, (int)comp.atoms.size(), comp.glycan, comp.graph, comp.type, comp.oneLetter});
     out.atoms.insert(out.atoms.end(), comp.atoms.begin(), comp.atoms.end());
     for (auto& b : comp.bonds) out.bonds.push_back({b.from + from, b.to + from, b.order});
     out.code += (out.code.empty() ? "" : "-") + comp.code;

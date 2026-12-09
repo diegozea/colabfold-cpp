@@ -18,7 +18,7 @@ inline std::vector<int> af3ContactClasses(const Batch& b) {
   std::vector<int> classes(b.tokens, 22);
   for (int t = 0; t < b.tokens; ++t) {
     int restype = b.aatype[t];
-    if (restype >= 22) classes[t] = 0;
+    if (restype >= 22 || b.isDna[t] || b.isRna[t]) classes[t] = 0;   // (a modified base may be typed UNK)
     else if (restype < 20) classes[t] = 2 + restype;
   }
   for (auto& s : b.ligandSpans)

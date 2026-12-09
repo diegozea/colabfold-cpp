@@ -917,6 +917,8 @@ inline Af3Export exportAf3(const Args& args) {
   { // the Protenix lineage's CCD restype and CCD-ligand caps (featurise.h ccdRestype, isCcdLigandEnd)
     const std::string lineage = D.base.empty() ? D.name : D.base;
     o.ccdRestype = o.ccdLigandBackboneBonds = lineage == "protenix2" || lineage == "mol1" || lineage == "opendde";
+    o.typedQueryRow = o.ccdRestype && !D.unknownMasked;   // (this and the next: not checked against OpenDDE 2.0.0)
+    o.ccdLigandRestype = o.typedQueryRow && args.option("template-slots").empty();   // (--template-slots: a training entry)
   }
   o.unresolvedLeavingAtoms = D.unresolvedLeavingAtoms; o.ligandMsaUnk = D.ligandMsaUnk;
   o.atomizeLigandBonded = D.atomizeLigandBonded; o.declaredBondCharge = D.declaredBondCharge;

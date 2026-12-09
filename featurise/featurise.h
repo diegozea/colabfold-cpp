@@ -58,6 +58,8 @@ struct FeaturiseOptions {
   bool modifiedNucleotideKeepsOp3 = false;        // intellifold2, chai1: a modified nucleotide keeps its OP3 mid-chain
   bool modifiedProteinLetter = false;             // intellifold2: a modified residue's restype its CCD one-letter code (protein table)
   bool ccdRestype = false;                        // Protenix/Mol-1/OpenDDE: a modified residue's restype from its CCD type and one-letter code
+  bool ccdLigandRestype = false;                  // ...a ligand's too: their inference alone, as their training types every ligand UNK
+  bool typedQueryRow = false;                     // ...and the MSA's query row has the letter typed there, not the CCD parent's
   bool ccdLigandBackboneBonds = false;            // Protenix/Mol-1/OpenDDE: a CCD non-polymer component (an ACE cap) in a chain keeps its declared links
   bool unresolvedLeavingAtoms = false;            // chai1: a ligand's leaving group at a declared bond a token it does not place
   bool ligandMsaUnk = false;                      // boltz2: a ligand token's MSA query row the protein UNK, not the gap
@@ -211,7 +213,7 @@ inline int proteinLetterAatype(const std::string& letter) {
 // Protenix add_cano_seq_resname: the component's own CCD type and one-letter code, not its typed parent
 // (PCA is Q, despite its GLU parent) - protenix/data/core/parser.py:2789-2830, mol_type from _chem_comp.type
 // (protenix/data/ccd.py get_mol_type)
-inline int ccdRestype(const Component& c) {
+template <class ComponentOrPart> int ccdRestype(const ComponentOrPart& c) {
   if (c.type.find("PEPTIDE") != std::string::npos && c.type != "PEPTIDE-LIKE")
     return proteinLetterAatype(c.oneLetter);
   std::string kind = c.type.find("DNA") != std::string::npos ? "dna"
@@ -483,7 +485,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         r.modification = polymerResidue(source, endsHere && !dropsTerminal
                                         && !o.modifiedAsOneToken && !o.modifiedLeavingAtEnds, protein ? "OXT" : "OP3");   // (boltz2: no terminal atom - featurise.js)
       }
-      char parent = r.modified ? parentLetter(r.modification.parent, kinds[ci]) : 0;
+      char parent = r.modified && !o.typedQueryRow ? parentLetter(r.modification.parent, kinds[ci]) : 0;
       r.code = parent ? parent : chain[at];
       r.terminal = (o.terminalAtoms == 1 || (o.terminalAtoms == 2 && protein) || dropsTerminal) ? false
                  : (protein ? at == (int)chain.size() - 1 : at == 0);
@@ -1501,6 +1503,12 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     }
   }
 
+  // protenix's add_cano_seq_resname on a ligand: GDP reads G. After the MSA and the conformers, which take it as UNK
+  if (o.ccdLigandRestype)
+    for (size_t k = 0; k < ligands.size(); ++k)
+      for (auto& p : partsOf(ligands[k]))
+        if (!standardComponentTexts().count(p.code))
+          std::fill_n(b.aatype.begin() + ligandStart[k] + p.from, p.count, ligands[k].residues.empty() ? ccdRestype(ligands[k]) : ccdRestype(p));
   b.isDna.assign(tokens, 0); b.isRna.assign(tokens, 0); b.isLigand.assign(tokens, 0); b.isModified.assign(tokens, 0);
   for (int t = 0; t < tokens; ++t) {
     int r = b.residueOfToken[t];
