@@ -981,7 +981,8 @@ inline Af3Export exportAf3(const Args& args) {
         if (c < chains.size() && chains[c].kind == "protein" && chaiFasta(pairedOwn[c]).size() > 1) serverRoute = true;
       std::vector<std::vector<ChaiTableRow>> tables(chains.size());
       for (size_t c = 0; c < chains.size() && c < own.size(); ++c) {
-        if (chains[c].kind != "protein" || own[c].empty()) continue;
+        if (chains[c].kind != "protein") continue;
+        if (own[c].empty() && (c >= pairedOwn.size() || chaiFasta(pairedOwn[c]).size() < 2)) continue;   // (no rows of either kind)
         if (!serverRoute) { tables[c] = chaiA3mTable(own[c]); continue; }
         const std::string p = c < pairedOwn.size() && !pairedOwn[c].empty() ? pairedOwn[c] : ">query\n" + chains[c].sequence + "\n";
         tables[c] = chaiServerTable(p, own[c]);
