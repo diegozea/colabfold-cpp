@@ -97,6 +97,14 @@ struct ComponentSource {
   }
 };
 
+// what follows a --template part's "@"
+inline int templateQueryChain(const std::string& text) {
+  const double chain = jsNumberOf(text);
+  if (!jsIsInteger(chain) || chain < 0 || chain > INT32_MAX)
+    throw std::runtime_error("--template: \"@" + text + "\" is not a chain number, from 0 (as in a.pdb:A@0+b.pdb:A@1)");
+  return (int)chain;
+}
+
 struct Af3Export {
   Entries entries;
   std::string pdb;          // template.pdb ("" when the writer could not)
@@ -235,7 +243,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       std::string chainId = cut == std::string::npos ? where : where.substr(cut + 1);
       p.text = readFile(path);
       p.hasChain = !chainId.empty(); p.chain = chainId;
-      p.queryChain = (int)jsNumberOf(target);
+      p.queryChain = templateQueryChain(target);
       p.label = path + " chain " + (p.hasChain ? chainId : "undefined");
       if (auto one = buildPart(p, (int)k)) parts.push_back(*one);
     }

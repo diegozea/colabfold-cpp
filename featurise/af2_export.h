@@ -480,7 +480,7 @@ inline Af2Export exportAf2(const Args& args) {
           size_t cut = where.rfind(':');
           std::string path = cut == std::string::npos ? where.substr(0, where.empty() ? 0 : where.size() - 1) : where.substr(0, cut);
           std::string chain = cut == std::string::npos ? where : where.substr(cut + 1);
-          parts.push_back({readFile(path), !chain.empty(), chain, (int)jsNumberOf(pieces.size() > 1 ? pieces[1] : ""), ""});
+          parts.push_back({readFile(path), !chain.empty(), chain, templateQueryChain(pieces.size() > 1 ? pieces[1] : ""), ""});
         }
       } else {
         auto halves = splitOn(spec, ':');
