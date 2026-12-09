@@ -815,7 +815,7 @@ struct Resolved {
   Q def;
 };
 
-/** `resolveConditionSpec`: the registry, then the open-ended sequence-probability names. */
+/** `resolveConditionSpec`: the registry, then each standard residue's sequence-probability names. */
 inline Resolved resolve(const string& name) {
   auto it = tables::CONDITION_REGISTRY.find(name);
   if (it != tables::CONDITION_REGISTRY.end()) {
@@ -825,13 +825,12 @@ inline Resolved resolve(const string& name) {
     else if (c.defaultIsStr) r.def = Q::str(c.defaultStr);
     return r;
   }
-  for (const char* prefix : {"C_SEQ_PROB_", "sequence-probability-"}) {
-    if (name.rfind(prefix, 0) == 0) {
-      return {"condition_sequence-probability-" + name.substr(strlen(prefix)) + "_1_residue", "float",
-              Q::num(NAN)};
+  for (const string token : tables::STANDARD_POLYMER_RESIDUES) {
+    const string full = "condition_sequence-probability-" + token + "_1_residue";
+    if (name == "C_SEQ_PROB_" + token || name == "sequence-probability-" + token || name == full) {
+      return {full, "float", Q::num(NAN)};
     }
   }
-  if (name.rfind("condition_sequence-probability-", 0) == 0) return {name, "float", Q::num(NAN)};
   throw Error("Unrecognized Condition/StandardAnnotation name: " + name);
 }
 

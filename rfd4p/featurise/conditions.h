@@ -223,7 +223,7 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
   bool jobSetsGroups = false;
 
   for (const auto& [annotationName, values] : conditions) {
-    // The registry, then the open-ended `C_SEQ_PROB_<token>` family (`resolveConditionSpec`):
+    // The registry, then the `C_SEQ_PROB_<token>` family (`resolveConditionSpec`):
     // upstream registers one sequence-probability condition per standard residue, under names
     // a fixed table does not hold.
     string full, dtype;
