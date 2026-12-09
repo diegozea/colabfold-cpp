@@ -303,8 +303,11 @@ inline std::map<std::string, std::vector<std::pair<int, std::string>>> parseCifP
 inline TemplateStructure residuesFromCif(const std::string& text, const std::string* chain, const TemplatePolicy& policy = {}) {
   std::vector<CifAtom> atoms;
   auto labelled = [](const CifAtom& a) { return std::isfinite(a.labelSeq) && std::floor(a.labelSeq) == a.labelSeq; };
+  // (an atom at occupancy 0 is still an atom of the template, as AlphaFold 3 has it: its template atom mask is 1 for every
+  // atom present and occupancy is only recorded beside it (structure.py to_res_arrays). Occupancy only chooses between
+  // alternate locations below. colabfold-cpp#3: a template whose atoms were all 0.00 aborted the whole job.)
   for (auto& a : parseCifAtoms(text))
-    if ((!a.hetero || a.resName == "MSE" || (keepsHetero(a.resName) && labelled(a))) && a.occupancy > 0 && std::isfinite(a.x))
+    if ((!a.hetero || a.resName == "MSE" || (keepsHetero(a.resName) && labelled(a))) && std::isfinite(a.x))
       atoms.push_back(a);
   TemplateStructure s;
   bool hasWanted = chain != nullptr || !atoms.empty();
