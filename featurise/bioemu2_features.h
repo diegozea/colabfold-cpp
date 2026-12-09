@@ -332,10 +332,13 @@ inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3
         }
         const Json* mods = e.get("modifications");
         if (!Json::absent(mods))
-          for (auto& m : mods->a)
-            c.modifications.push_back(kind == "protein"
-                ? Modification{text(m.get("ptmType")), (int)m.get("ptmPosition")->n}
-                : Modification{text(m.get("modificationType")), (int)m.get("basePosition")->n});
+          for (auto& m : mods->a) {
+            const std::string field = kind == "protein" ? "ptmPosition" : "basePosition";
+            const Json* at = m.get(field);
+            if (at == nullptr || !at->isNumber() || at->n < 1 || at->n > (double)c.sequence.size())
+              throw std::runtime_error("BioEmu2: a modification of chain " + cid + " needs a " + field + ", a number from 1 to " + std::to_string(c.sequence.size()));
+            c.modifications.push_back({text(m.get(kind == "protein" ? "ptmType" : "modificationType")), (int)at->n});
+          }
       } else if (kind == "ligand") {
         const Json* codes = e.get("ccdCodes");
         if (!Json::absent(codes) && codes->isArray()) for (auto& k : codes->a) c.ccdCodes.push_back(k.s);
@@ -606,6 +609,7 @@ inline std::vector<Contact> parseContacts(const Json& raw) {
       if (!hasAtom && !hasRes) throw std::runtime_error("res_id must be explicitly set when atom_name is None");
       int resId = Json::absent(t->get("res_id")) ? 1 : (int)t->get("res_id")->n;
       if (resId < 1) throw std::runtime_error("res_id is 1-based");
+      if (Json::absent(t->get("asym_id"))) throw std::runtime_error("a contact token needs an asym_id");
       return ContactToken{t->get("asym_id")->s, resId, hasAtom, hasAtom ? t->get("atom_name")->s : ""};
     };
     double d = Json::absent(c.get("max_distance")) ? 6.0 : c.get("max_distance")->n;
