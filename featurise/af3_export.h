@@ -552,7 +552,7 @@ inline Af3Export exportAf3(const Args& args) {
   if (familyName.empty()) throw std::runtime_error("--family=<model> names the dialect (a native export reads no manifest)");
   const FamilyFlags& D = familyFor(familyName);
 
-  std::string sequence = args.option("sequence");
+  std::string sequence = upper(trimWs(args.option("sequence")));
   bool haveJob = !args.option("job").empty();
   Expanded request;
   std::vector<std::vector<JobTemplate>> jobTemplates;
