@@ -129,7 +129,7 @@ inline void atomGathers(Batch& b, const std::vector<int>& realAtoms, const std::
   for (int q = 0; q < atomCount; ++q) { b.tokenAtomsToQueries.indices[q] = realAtoms[q]; b.tokenAtomsToQueries.mask[q] = 1; }
   b.queriesToTokenAtoms = gather(tokens * dense);
   for (int q = 0; q < atomCount; ++q) { b.queriesToTokenAtoms.indices[realAtoms[q]] = q; b.queriesToTokenAtoms.mask[realAtoms[q]] = 1; }
-  int keys = std::min(KEYS, atomCount);
+  int keys = paddedKeys ? KEYS : std::min(KEYS, atomCount);   // (a centred window is 128 wide however few the atoms)
   b.queriesToKeys = gather(subsets * keys);
   b.tokensToQueries = gather(subsets * QUERIES);
   b.tokensToKeys = gather(subsets * keys);
