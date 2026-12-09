@@ -236,11 +236,17 @@ inline std::vector<std::pair<size_t, size_t>> pdbLinks(const std::string& path) 
       keys.push_back({key(line, 12), key(line, 42)});
     }
   }
+  // never throws: this runs when a finished fold is written, and a link it cannot place (an atom not in the records,
+  // or two records sharing a PDB chain letter past 62 chains) costs only that _struct_conn row, not the structure
   std::vector<std::pair<size_t, size_t>> links;
   for (auto& k : keys) {
-    const auto& a = byAtom.at(k.first); const auto& b = byAtom.at(k.second);
-    if (a.size() != 1 || b.size() != 1) throw std::runtime_error("Ambiguous link endpoints in " + path);
-    links.push_back({a.front(), b.front()});
+    auto a = byAtom.find(k.first), b = byAtom.find(k.second);
+    if (a == byAtom.end() || b == byAtom.end() || a->second.size() != 1 || b->second.size() != 1) {
+      fprintf(stderr, "warning: %s: LINK %s - %s names no single atom; left out of _struct_conn\n", path.c_str(),
+              k.first.c_str(), k.second.c_str());
+      continue;
+    }
+    links.push_back({a->second.front(), b->second.front()});
   }
   return links;
 }
