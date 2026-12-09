@@ -220,7 +220,7 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     }
     json = parseJson(text + "]}");
   }
-  bioemu2::Job job = bioemu2::jobFromAf3Json(json);
+  bioemu2::Job job = bioemu2::jobFromAf3Json(json, !args.option("a3m").empty(), !args.option("paired-a3m").empty());
   // (--propagate-from implies equilibrium mode)
   const bool propagating = !args.option("propagate-from").empty();
   std::string mode = args.option("mode", propagating ? "equilibrium" : "structure");

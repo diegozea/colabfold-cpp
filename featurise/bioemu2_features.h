@@ -300,11 +300,16 @@ inline void crosslinkChains(const Json* crosslinks, Job& job) {
 }
 
 // bioemu2JobFromAf3Json
-inline Job jobFromAf3Json(const Json& json) {
+inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3mGiven = false) {
   Job job;
   auto text = [](const Json* v) { return Json::absent(v) ? std::string() : v->s; };
   const Json* sequences = json.get("sequences");
   if (sequences == nullptr || !sequences->isArray()) throw std::runtime_error("BioEmu2: the job has no sequences");
+  // (paths to other files, and constraints, are refused by name rather than folded without)
+  if (!text(json.get("userCCDPath")).empty()) throw std::runtime_error("BioEmu2: userCCDPath is not read - inline it as userCCD");
+  if (const Json* list = json.get("constraints"); !Json::absent(list) && !list->a.empty())
+    throw std::runtime_error("BioEmu2: a job's constraints are not read - remove them and give the contacts with --contacts");
+  std::set<std::string> proteins; bool pairedPath = false;
   for (auto& entry : sequences->a) {
     const std::string& kind = entry.o.at(0).first;
     const Json& e = entry.o.at(0).second;
@@ -319,6 +324,9 @@ inline Job jobFromAf3Json(const Json& json) {
       if (kind == "protein" || kind == "rna" || kind == "dna") {
         c.sequence = text(e.get("sequence"));
         if (kind == "protein") {
+          if (!a3mGiven && !text(e.get("unpairedMsaPath")).empty())
+            throw std::runtime_error("BioEmu2: unpairedMsaPath is not read - inline the alignment instead, or give it with --a3m");
+          proteins.insert(c.sequence); pairedPath |= !text(e.get("pairedMsaPath")).empty();
           if (!Json::absent(e.get("unpairedMsa"))) { c.hasUnpaired = true; c.unpairedMsa = e.get("unpairedMsa")->s; }
           if (!Json::absent(e.get("pairedMsa"))) { c.hasPaired = true; c.pairedMsa = e.get("pairedMsa")->s; }
         }
@@ -338,6 +346,8 @@ inline Job jobFromAf3Json(const Json& json) {
       job.chains.push_back(c);
     }
   }
+  if (pairedPath && !pairedA3mGiven && proteins.size() > 1)     // (only a heteromer has paired rows)
+    throw std::runtime_error("BioEmu2: pairedMsaPath is not read - inline the alignments instead, or give them with --a3m and --paired-a3m");
   const Json* bonds = json.get("bondedAtomPairs");
   if (!Json::absent(bonds))
     for (auto& pair : bonds->a) {
