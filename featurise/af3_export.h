@@ -631,6 +631,9 @@ inline Af3Export exportAf3(const Args& args) {
   }
   if (sequence.empty()) throw std::runtime_error("the native featuriser needs --job or --sequence (a batch dump is the JavaScript exporter's)");
 
+  const std::vector<std::string> allChains = splitNonEmpty(sequence, ':');
+  std::vector<std::string> allKinds = haveJob ? request.chainKinds : splitNonEmpty(args.option("kinds"), ',');
+  allKinds.resize(allChains.size(), "protein");
   // --a3m / --paired-a3m: one path a chain, merged row by row; a single path is a monomer's
   {
     auto texts = [&](const std::string& spec, bool& has) {
@@ -687,10 +690,6 @@ inline Af3Export exportAf3(const Args& args) {
   SearchState found;
   if (args.has("search") || args.has("search-templates")) {
     if (alignment.present) throw std::runtime_error("--search and an alignment both name the MSA");
-    std::vector<std::string> allChains = splitOn(sequence, ':'), allKinds;
-    if (haveJob) allKinds = request.chainKinds;
-    else if (!args.option("kinds").empty()) allKinds = splitOn(args.option("kinds"), ',');
-    else allKinds.assign(allChains.size(), "protein");
     std::vector<std::string> proteins;
     for (size_t i = 0; i < allChains.size(); ++i)
       if (i < allKinds.size() && allKinds[i] == "protein") { proteins.push_back(allChains[i]); found.proteinAt.push_back((int)i); }
