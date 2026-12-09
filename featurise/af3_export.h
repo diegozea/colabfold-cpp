@@ -464,7 +464,12 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   // the template term's divisor: AF3 divides by every slot; chai-1 and boltz2 by the templates they have (boltz2's
   // template_mask.any(...).sum().clamp(min=1), its empty slots weighed zero) - by four, boltz2's one template reached the
   // trunk at a quarter of native's amplitude (export-model.mjs)
-  E.m("template.templates", D.chaiTemplates || D.templateVisibilityByCoverage ? std::max(1, std::min(N_TEMPLATES, (int)slots.size())) : N_TEMPLATES);
+  // chai-1 counts a slot only if it carries a template atom (as the JAX reference's `present`, from the atom mask): a
+  // supplied template that aligns no resolved residue adds nothing and must not dilute the mean
+  int live = 0;
+  for (auto& sm : slots) live += std::any_of(sm.slot.atomMask.begin(), sm.slot.atomMask.end(), [](float a) { return a > 0; });
+  E.m("template.templates", D.chaiTemplates ? std::max(1, std::min(N_TEMPLATES, live))
+                          : D.templateVisibilityByCoverage ? std::max(1, std::min(N_TEMPLATES, (int)slots.size())) : N_TEMPLATES);
   E.m("template.featureWidth", width);
   E.flag("template.outerResidual", D.templateStackOuterResidual);
 }
