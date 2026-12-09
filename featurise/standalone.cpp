@@ -401,6 +401,20 @@ static fetch::ModelWeights weightsFor(const Run& run, const std::string& port) {
   return w;
 }
 
+// an input flag that the featuriser would misread is refused: it reads a flag's first value only, and a switch only when bare
+static void checkInputFlags(const std::vector<std::string>& flags) {
+  std::map<std::string, std::string> seen;
+  for (auto& a : flags) {
+    const std::string n = flagName(a);
+    if (!inputFlags().count(n)) continue;
+    const bool isSwitch = n == "search" || n == "search-templates" || n == "no-span-chains", bare = a == "--" + n;
+    if (isSwitch != bare) throw std::runtime_error("--" + n + (bare ? " takes a value: " + a + "=<...>" : " takes no value"));
+    if (seen.emplace(n, a).first->second != a) throw std::runtime_error("--" + n + " is given twice, and only the first would be read (see --help)");
+    if ((n == "max-msa" || n == "max-extra") && !jsIsInteger(jsNumberOf(a.substr(n.size() + 3))))
+      throw std::runtime_error(a + ": want one whole number of rows");
+  }
+}
+
 // ---- AlphaFold 3: a fold, a batch of them in one process, or a resident server and the folds handed to it
 
 // a --batch line as a shell splits it: words, with '...' and "..." each one word
@@ -515,6 +529,7 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
       if (!readsInput("af3").count(flagName(f)))
         throw std::runtime_error("--batch (" + outs.back() + "): " + f + " is not a flag a line takes (only its input's: the "
                                  "fold's own, such as --seed and --samples, go on the command)");
+    checkInputFlags(w);
     // (the command's own input flags apply to every line, after the line's own; and its seed, for the conformers' draw)
     for (auto& f : run.list) if (inputFlags().count(flagName(f)) || flagName(f) == "seed") w.push_back(f);
     lines.push_back(w);
@@ -641,6 +656,7 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
       else throw std::runtime_error("--batch line " + std::to_string(number) + ": " + w[i] + " is not a flag a line takes "
                                     "(its input's, and --seed, --steps, --passes, --update, --schedule, --no-churn)");
     }
+    checkInputFlags(l.input);
     for (auto& f : commandInput) l.input.push_back(f);
     lines.push_back(l);
   }
@@ -775,6 +791,7 @@ int main(const char* port, int argc, char** argv, int (*fold)(int, char**)) {
     for (int i = 1; i < argc; ++i)
       if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { usage(name, cmd, true); return 0; }
     Run run(argc, argv, name == "af3" ? "af3" : name == "af2" ? "model_1_ptm" : name == "bioemu2" ? "bioemu2" : "ef2-fast-600m");
+    checkInputFlags(run.list);
     for (auto& a : run.list) {
       std::string n = flagName(a);
       if (inputFlags().count(n) && !readsInput(name).count(n)) throw std::runtime_error(name + " takes no --" + n);
