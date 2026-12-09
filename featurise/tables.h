@@ -38,7 +38,7 @@ struct FamilyFlags {             // (dialect.h familyFlagsOf: each field from it
   bool rawLastConformer;            // boltz2: the last conformer group in its stored raw frame (boltz2Raw...)
   int declaredPolymerBonds;         // 0 null, 1 "all", 2 "discontinuous", 3 "ligand"
   bool templateGapWhereNoAtoms;     // openbind0: every (slot, token) without template atoms reads GAP
-  bool ccdUnknownResidue;           // openbind0: an unknown amino acid as the CCD's UNK (unkCcdConformer)
+  int ccdUnknownResidue;            // an unknown amino acid's atoms: 0 glycine's, 1 the CCD's UNK (unkCcdConformer), 2 "cb" (UNK without CG)
   int mainMsaCap;                   // openbind0: each chain's first N unpaired rows, deduplicated (0 none)
   bool declaredBondFeature;         // chai1: every declared bond as its own directed token matrix (declaredBondMatrix)
   bool chaiConformers;              // chai1: standard residues on chai-lab's conformers (chai1Conformers)

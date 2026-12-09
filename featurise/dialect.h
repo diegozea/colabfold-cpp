@@ -147,7 +147,7 @@ inline FamilyFlags familyFlagsOf(const DialectRow& r) {
   f.rawLastConformer = flag(r, "rawLastConformer");
   f.declaredPolymerBonds = code(r, "declaredPolymerBonds", {{"null", 0}, {"s:all", 1}, {"s:discontinuous", 2}, {"s:ligand", 3}});
   f.templateGapWhereNoAtoms = flag(r, "templateGapWhereNoAtoms");
-  f.ccdUnknownResidue = flag(r, "ccdUnknownResidue");
+  f.ccdUnknownResidue = code(r, "ccdUnknownResidue", {{"false", 0}, {"true", 1}, {"s:cb", 2}});
   f.mainMsaCap = number(r, "mainMsaCap", 0);
   f.declaredBondFeature = flag(r, "declaredBondFeature");
   f.chaiConformers = flag(r, "chaiConformers");

@@ -42,7 +42,7 @@ struct FeaturiseOptions {
   bool symmetriseBonds = false, centreRefConformers = false, paddedAtomKeys = false, qblockAtomKeys = false;
   bool rawLastConformer = false;
   int declaredPolymerBonds = 0;
-  bool ccdUnknownResidue = false;                 // openbind0: an unknown amino acid as the CCD's UNK
+  int ccdUnknownResidue = 0;                      // an unknown amino acid's atoms: 0 glycine's, 1 the CCD's UNK, 2 UNK without its CG
   bool declaredBondFeature = false;               // chai1: every declared bond, [from][to], in declaredBondMatrix
   bool chaiConformers = false;                    // chai1: standard residues on chai-lab's conformers
   bool protenixConformers = false;                // protenix2, mol1, opendde: on Protenix's CCD-cache conformers
@@ -563,6 +563,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         atoms = e ? (R.terminal ? &e->terminal : &e->internal) : &conformerFor('X', false);
       }
       for (auto& a : *atoms) {
+        if (o.ccdUnknownResidue == 2 && aatype == UNK_AATYPE && std::string(a.name) == "CG") continue;
         int flat = token * DENSE + a.slot;
         setAtom(flat, a.element, a.charge, a.x, a.y, a.z);
         std::string name = a.name;

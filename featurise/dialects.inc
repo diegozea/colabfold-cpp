@@ -24,7 +24,7 @@ inline const std::vector<DialectKey>& dialectKeys() {
     {"nativeNonproteinMsa",                {"false",      "false",         "false",    "false",        "false",        "false",      "true",            "true",            "true"}},
     {"emptyTemplateAatype",                {"null",       "null",          "null",     "null",         "null",         "null",       "21",              "21",              "21"}},
     {"templateGapWhereNoAtoms",            {"false",      "true",          "false",    "false",        "false",        "false",      "false",           "false",           "false"}},
-    {"ccdUnknownResidue",                  {"false",      "true",          "false",    "false",        "false",        "false",      "false",           "false",           "false"}},
+    {"ccdUnknownResidue",                  {"false",      "true",          "s:cb",     "s:cb",         "false",        "true",       "true",            "true",            "true"}},
     {"declaredBondFeature",                {"false",      "false",         "false",    "false",        "false",        "true",       "false",           "false",           "false"}},
     {"chaiConformers",                     {"false",      "false",         "false",    "false",        "false",        "true",       "false",           "false",           "false"}},
     {"translateConformers",                {"s:normal",   "s:normal",      "false",    "s:global",     "s:normal",     "false",      "true",            "true",            "true"}},
