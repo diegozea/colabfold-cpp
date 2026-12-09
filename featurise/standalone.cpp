@@ -630,6 +630,9 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
     outputFolder(l.out);
     for (size_t i = 1; i < w.size(); ++i) {
       const std::string n = flagName(w[i]);
+      const bool noAlignment = run.model == "ef2-fast-600m" || run.model == "ef2-fast-300m";
+      if (inputFlags().count(n) && (!readsInput("ef2").count(n) || (n == "a3m" && noAlignment)))
+        throw std::runtime_error("--batch line " + std::to_string(number) + ": " + run.model + " takes no --" + n);
       if (inputFlags().count(n)) l.input.push_back(w[i]);
       else if (EF2_JOB_FLAGS.count(n)) l.job.push_back(w[i]);
       else throw std::runtime_error("--batch line " + std::to_string(number) + ": " + w[i] + " is not a flag a line takes "
