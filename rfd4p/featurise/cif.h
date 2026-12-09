@@ -537,10 +537,27 @@ struct Annotations {
   std::map<string, vector<string>> strings;
 };
 
-inline Annotations readAnnotations(const AtomSite& a, const Block& block,
+inline Annotations readAnnotations(const AtomSite& a, Block block,
                                    const vector<size_t>& selected) {
   Annotations out;
   auto cat = block.find("atom_site");
+  // An older file keeps a one-value annotation in a `loop_` of its own, keyed by `idx0`: it becomes an
+  // `_atom_site` column here. (Such a file's `mask_*` loops have no effect upstream, so they are left.)
+  for (auto c = block.begin(); c != block.end();) {
+    const auto& [name, loop] = *c;
+    const bool annotation = name.rfind("condition_", 0) == 0 || name.rfind("annotation_", 0) == 0;
+    if (!annotation || loop.size() != 2 || !loop.count("idx0") || !loop.count("val0")) { ++c; continue; }
+    const vector<string>& idx0 = loop.at("idx0");
+    const vector<string>& val0 = loop.at("val0");
+    vector<string>& column = cat->second[name];
+    for (size_t r = 0; r < idx0.size() && r < val0.size(); ++r) {
+      const int i = safeInt(idx0[r], -1);
+      if (i < 0 || i >= (int)selected.size()) continue;
+      column.resize(selected.back() + 1);
+      column[selected[i]] = val0[r];
+    }
+    c = block.erase(c);
+  }
   const auto& cols = cat->second;
   for (const auto& [name, values] : cols) {
     const tables::AnnotationSpec* spec = nullptr;
