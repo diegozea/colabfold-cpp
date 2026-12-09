@@ -616,7 +616,13 @@ inline Af3Export exportAf3(const Args& args) {
           pairable.push_back(request.chainKinds[i] == "protein");
         }
         std::string bySpecies;
-        if (pairA3msBySpecies(filled, anyLetter, pairable, bySpecies)) alignment.paired = bySpecies;
+        std::vector<std::vector<int>> picked;
+        if (pairA3msBySpecies(filled, anyLetter, pairable, bySpecies, &picked)) {
+          alignment.paired = bySpecies;
+          // (af3 and openbind0 read that block; the other families' pools read each chain's own rows)
+          if (familyBase(familyName) != "alphafold3" && D.mainMsaCap <= 0 && rowAlignBySpecies(picked, D.protenixUnpairedMsa, chainPaired, chainUnpaired))
+            out.said.push_back("job: the pairedMsa hits were not row-aligned; " + std::to_string(picked.size() - 1) + " rows paired by species");
+        }
       }
       for (size_t i = 0; i < request.chains.size(); ++i)
         for (size_t r = 0; r < request.chains[i].size(); ++r) msaColumnKinds.push_back(request.chainKinds[i]);
