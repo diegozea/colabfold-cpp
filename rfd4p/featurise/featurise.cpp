@@ -2175,11 +2175,13 @@ int run(int argc, char** argv) {
     const Json* cond = spec.get("conditions");
     // Any other shape would read as no selections, and the job would run without the condition.
     auto misshapen = [](const Json& v, bool ok, const string& name) {
-      if (ok || v.kind == Json::Null || ((v.isArray() || v.isObject()) && v.a.empty() && v.o.empty())) return false;
+      if (ok || (v.kind != Json::Bool && !v.isNumber() && v.s.empty() && v.a.empty() && v.o.empty())) return false;
       fprintf(stderr, "%s: write a condition as \"conditions\": {NAME: {VALUE: [{\"select\": ...}, ...]}}\n", name.c_str());
       return true;
     };
-    if (cond && misshapen(*cond, cond->isObject(), specPath)) return 1;
+    // (`conditions: false` is none, as it is upstream; `C_IDX: false` is a condition without its selection)
+    const bool none = !cond || (cond->kind == Json::Bool && !cond->b) || (cond->isNumber() && cond->n == 0);
+    if (!none && misshapen(*cond, cond->isObject(), specPath)) return 1;
     if (cond && cond->isObject()) {
       for (const auto& [key, arms] : cond->o) {
         if (misshapen(arms, arms.isObject(), key)) return 1;
