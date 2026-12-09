@@ -380,6 +380,11 @@ inline Af2Export exportAf2(const Args& args) {
       a3m = search::mergeSearchedChains(chains, chainA3ms, pairedBySequence, isMultimer ? "multimer" : "monomer").a3m;
     } else if (!a3mPath.empty()) {
       a3m = readFile(a3mPath);
+      // ColabFold's "#<lengths>\t<copies>" line is all that tells its complex's alignment from one chain's
+      int length = 0, copies = 1; char next = 0;
+      if (chains.empty() && sscanf(a3m.c_str(), "#%d%c%d", &length, &next, &copies) == 3 && (next == ',' || (next == '\t' && copies > 1)))
+        throw std::runtime_error("this is a ColabFold complex's alignment: add --sequence=<A>:<B> to name its chains (if a chain has "
+                                 "several copies, also give one alignment per copy: --a3m=a.a3m,a.a3m)");
     } else if (chains.size() == 1) {
       a3m = ">query\n" + chains[0] + "\n";
     } else {
