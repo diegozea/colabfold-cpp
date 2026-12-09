@@ -13,6 +13,8 @@
 // C 1.76, O 1.4, every other heavy atom 1.8), float arithmetic, and the residue's total rounded to
 // an integer before it is divided by the residue's maximum (Sander & Rost 1994).
 #pragma once
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <map>
@@ -292,29 +294,91 @@ inline double rankingScore(double ptm, double iptm, const StructureScores& s) {
 
 // Mol-1's written C-termini (dialect rebuildCterminalOxygens; mol/runner/inference.py fix_cterminal_carboxyl_oxygens,
 // af3-any-model mol1_rebuild_cterminal_oxygens): each chain's LAST residue with C, CA, O and OXT keeps the oxygen nearer
-// C as O, and OXT becomes its reflection across the C->CA axis - after the confidences, on the coordinates written
-// (OpenDDE 1.1.1, data/utils.py _repair_terminal_oxt_coordinates: only a protein chain's invalid OXT, off a sound CA, C, O)
+// C as O, and OXT becomes its reflection across the C->CA axis - after the confidences, on the coordinates written.
+// OpenDDE's (structuralTokens; OpenDDE 1.1.1 and 2.0.0 opendde/data/utils.py:242-362 _repair_terminal_oxt_coordinates,
+// thresholds :26-32): only a PROTEIN chain's terminal OXT (mol_type "protein", :258-259 - a ligand entity, a free amino
+// acid included, is "ligand": data/core/parser.py:1196-1199), never O, and only when it is invalid (C-OXT outside
+// 1.0-1.7 A or O-OXT under 1.8, :312-322); skipped when C, O or OXT has a bond outside the residue (:272-286), when a
+// reference atom is masked or not finite (:296-302), or when the predicted C-CA (1.3-1.7) or C-O (1.0-1.5) is unsound (:324-338).
+// The OXT is the REFERENCE conformer's C->OXT vector rotated from the reference's C/CA/O frame into the prediction's
+// (:340-360, the frame _local_coordinate_frame :218-239), the reference's own C-OXT and O-OXT held to the same bounds (:345-354)
 inline std::vector<float> writtenCoordinates(const std::vector<float>& x) {
-  const bool invalidOnly = M.flag("trunk.dialect.structuralTokens");
-  if (!invalidOnly && !M.flag("trunk.dialect.rebuildCterminalOxygens")) return x;
+  const bool opendde = M.flag("trunk.dialect.structuralTokens");
+  if (!opendde && !M.flag("trunk.dialect.rebuildCterminalOxygens")) return x;
   std::vector<float> y = x;
   const FoldAtoms& fa = foldAtoms();
+  using V = std::array<double, 3>;
+  auto sub = [](const V& p, const V& q) { return V{ p[0] - q[0], p[1] - q[1], p[2] - q[2] }; };
+  auto dot = [](const V& p, const V& q) { return p[0] * q[0] + p[1] * q[1] + p[2] * q[2]; };
+  auto dist = [&](const V& p, const V& q) { const V d = sub(p, q); return std::sqrt(dot(d, d)); };
+  // the columns (CA axis, O axis orthogonalised against it, their cross product), or none when either is degenerate
+  auto frame = [&](const V& c, const V& ca, const V& o, V (&f)[3]) {
+    V u = sub(ca, c); const double un = std::sqrt(dot(u, u));
+    if (!std::isfinite(un) || un < 1e-6) return false;
+    for (auto& e : u) e /= un;
+    V w = sub(o, c); const double wu = dot(w, u);
+    for (int k = 0; k < 3; ++k) w[k] -= wu * u[k];
+    const double wn = std::sqrt(dot(w, w));
+    if (!std::isfinite(wn) || wn < 1e-6) return false;
+    for (auto& e : w) e /= wn;
+    f[0] = u; f[1] = w; f[2] = V{ u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0] };
+    return true;
+  };
+  std::vector<std::pair<size_t, size_t>> links;
+  const float *refPos = nullptr, *refMask = nullptr;
+  if (opendde) {
+    links = pdbLinks(DATA_DIR + "/template.pdb");     // (declared bonds; a C terminus has no peptide bond onward)
+    if (M.has("batch.refPos")) refPos = M.f("batch.refPos");
+    if (M.has("batch.refMask")) refMask = M.f("batch.refMask");
+    if (!refPos) return y;
+  }
   for (auto& c : fa.chains) {
-    if (c.residues.empty()) continue;
-    std::map<std::string, size_t> at;
-    for (size_t i : c.residues.back().atoms) at.emplace(fa.atoms[i].name, fa.atoms[i].slot);
+    if (c.residues.empty() || (opendde && !c.protein)) continue;
+    const auto& last = c.residues.back().atoms;
+    std::map<std::string, size_t> at, idx;
+    for (size_t i : last) if (at.emplace(fa.atoms[i].name, fa.atoms[i].slot).second) idx[fa.atoms[i].name] = i; else idx.erase(fa.atoms[i].name);
     if (!at.count("C") || !at.count("CA") || !at.count("O") || !at.count("OXT")) continue;
-    auto P = [&](const char* n) { const size_t sl = at[n]; return std::array<double, 3>{ x[sl * 3], x[sl * 3 + 1], x[sl * 3 + 2] }; };
-    auto a = P("C"), ca = P("CA"), o = P("O"), oxt = P("OXT");
-    auto dist = [](const std::array<double, 3>& p, const std::array<double, 3>& q) {
-      return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])); };
-    auto bonded = [&](const std::array<double, 3>& p, double lo, double hi) { return dist(p, a) >= lo && dist(p, a) <= hi; };
-    const bool valid = bonded(oxt, 1.0, 1.7) && dist(oxt, o) >= 1.8;
-    const bool amino = c.protein || c.residues.back().aa != 'X';   // (a free amino acid is a protein chain to OpenDDE)
-    if (invalidOnly && (valid || !amino || !bonded(ca, 1.3, 1.7) || !bonded(o, 1.0, 1.5))) continue;
-    const auto b = invalidOnly || dist(o, a) <= dist(oxt, a) ? o : oxt;
+    auto P = [&](const char* n) { const size_t sl = at[n]; return V{ x[sl * 3], x[sl * 3 + 1], x[sl * 3 + 2] }; };
+    const V a = P("C"), ca = P("CA"), o = P("O"), oxt = P("OXT");
+    if (opendde) {
+      if (!idx.count("C") || !idx.count("CA") || !idx.count("O") || !idx.count("OXT")) continue;   // (exactly one of each)
+      bool external = false;
+      for (const char* n : { "C", "O", "OXT" })
+        for (auto& l : links) {
+          const size_t i = idx[n];
+          if (l.first != i && l.second != i) continue;
+          const size_t j = l.first == i ? l.second : l.first;
+          if (std::find(last.begin(), last.end(), j) == last.end()) external = true;
+        }
+      if (external) continue;
+      const char* names[4] = { "C", "CA", "O", "OXT" };
+      V r[4]; bool usable = true;
+      for (int k = 0; k < 4; ++k) {
+        const size_t sl = at[names[k]];
+        if (refMask && !refMask[sl]) usable = false;
+        r[k] = V{ refPos[sl * 3], refPos[sl * 3 + 1], refPos[sl * 3 + 2] };
+        for (double e : r[k]) if (!std::isfinite(e)) usable = false;
+      }
+      for (const V* p : { &a, &ca, &o }) for (double e : *p) if (!std::isfinite(e)) usable = false;
+      if (!usable) continue;
+      const double cOxt = dist(oxt, a), oOxt = dist(oxt, o);
+      if (std::isfinite(cOxt) && cOxt >= 1.0 && cOxt <= 1.7 && std::isfinite(oOxt) && oOxt >= 1.8) continue;   // sound
+      const double cCa = dist(ca, a), cO = dist(o, a);
+      if (!(cCa >= 1.3 && cCa <= 1.7 && cO >= 1.0 && cO <= 1.5)) continue;
+      V pf[3], rf[3];
+      if (!frame(a, ca, o, pf) || !frame(r[0], r[1], r[2], rf)) continue;
+      const V v = sub(r[3], r[0]);
+      const double rcOxt = std::sqrt(dot(v, v)), roOxt = dist(r[3], r[2]);
+      if (!(rcOxt >= 1.0 && rcOxt <= 1.7 && roOxt >= 1.8)) continue;
+      // rotation = pred_frame @ ref_frame.T, both with the axes as columns: OXT = C + sum_m pf[m] (rf[m] . v)
+      V out = a;
+      for (int m = 0; m < 3; ++m) { const double t = dot(rf[m], v); for (int k = 0; k < 3; ++k) out[k] += pf[m][k] * t; }
+      for (int k = 0; k < 3; ++k) y[at["OXT"] * 3 + k] = (float)out[k];
+      continue;
+    }
+    const auto b = dist(o, a) <= dist(oxt, a) ? o : oxt;
     const double len = std::max(dist(ca, a), 1e-8);
-    std::array<double, 3> u, v; double vu = 0;
+    V u, v; double vu = 0;
     for (int k = 0; k < 3; ++k) { u[k] = (ca[k] - a[k]) / len; v[k] = b[k] - a[k]; vu += v[k] * u[k]; }
     for (int k = 0; k < 3; ++k) {
       y[at["O"] * 3 + k] = (float)b[k];
