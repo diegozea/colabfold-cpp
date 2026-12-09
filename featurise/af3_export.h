@@ -290,6 +290,18 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     std::vector<float> coverage = coverageOf(slot, tokens);
     slots.push_back({slot, multichainMaskFor(batch.asymId, tokens, &coverage, false)});
   }
+  // Protenix (and Mol-1, OpenDDE: the same TemplateFeatureAssemblyLine) pads each CHAIN's templates to max_templates
+  // before concatenating chains: a chain with no template is one GAP slot then zero (ALA) slots, and a chain with k
+  // templates has zero slots after its k-th (protenix/data/template/template_featurizer.py:150-195,
+  // template_utils.py:178-186; mol/data/template/template_featurizer.py:190; opendde ...:110)
+  const std::string templateFamily = D.base.empty() ? D.name : D.base;
+  const bool protenixTemplates = templateFamily == "protenix2" || templateFamily == "mol1" || templateFamily == "opendde";
+  if (protenixTemplates) for (size_t k = 1; k < slots.size(); ++k) {
+    auto& slot = slots[k].slot;
+    std::set<int> coveredChains;
+    for (int t = 0; t < tokens; ++t) if (slot.aatype[t] != GAP_AATYPE) coveredChains.insert(batch.asymId[t]);
+    for (int t = 0; t < tokens; ++t) if (!coveredChains.count(batch.asymId[t])) slot.aatype[t] = 0;
+  }
   // opendde_v2: no template atoms at a masked position, and a template's restype UNK at a protein one - in its empty
   // slots too (2.0.0 sanitises after its dummy templates are built)
   const std::vector<int> masked = D.unknownMasked ? unknownMaskedTokens(batch) : std::vector<int>{};
@@ -355,7 +367,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     int empty = N_TEMPLATES - (int)slots.size();
     if (empty > 0 && D.templateGapWhereNoAtoms) passes.push_back({empty, false, 0, 21, false});   // (openbind0: every empty slot GAP)
     else if (slots.empty() && D.emptyTemplateGapAll) passes.push_back({empty, false, 0, 21, false});   // (opendde_v2: no template, all GAP)
-    else if (empty > 0 && D.emptyTemplateAatype >= 0) {
+    else if (empty > 0 && D.emptyTemplateAatype >= 0 && (slots.empty() || !protenixTemplates)) {
       passes.push_back({1, false, 0, D.emptyTemplateAatype, false});
       if (empty > 1) passes.push_back({empty - 1, false, 0, 0, false});
     } else if (empty > 0) passes.push_back({empty, false, 0, 0, false});
