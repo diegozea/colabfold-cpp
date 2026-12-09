@@ -76,6 +76,8 @@ struct Bond {
   bool hasGeometryOrder = false;
   double geometryOrder = 0;
   double geo() const { return hasGeometryOrder ? geometryOrder : order; }
+  int side[2] = {0, 0};        // how the direction marks have it leave its two ends: 1 up, -1 down, 0 unmarked
+  int sideAt(int atom) const { return side[atom != from]; }
 };
 struct Graph {
   std::vector<Atom> atoms;
@@ -450,6 +452,14 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
   if (pending != 0) fail("a bond symbol at the end");
   if (g.atoms.empty()) throw std::runtime_error("no atoms in \"" + smiles + "\"");
 
+  // the direction marks as sides, before a [H] that carries one is merged: an atom's other bond leaves the other way
+  for (const Bond& marked : g.bonds) {
+    if (marked.direction == 0) continue;
+    for (int atom : {marked.from, marked.to}) {
+      int up = (marked.direction == '/') == (atom == marked.from) ? 1 : -1;
+      for (int e : g.writtenNeighbours[atom]) g.bonds[e].side[atom != g.bonds[e].from] = &g.bonds[e] == &marked ? up : -up;
+    }
+  }
   // mergeExplicitHydrogens: a [H] with one non-hydrogen neighbour folds into its count
   {
     auto lists = adjacency(g);
@@ -805,6 +815,7 @@ struct Bounds {
   int n = 0;
   std::vector<std::vector<int>> rings;
   std::vector<int> sigma, pi;
+  std::vector<std::array<int, 5>> torsions;   // four atoms across a marked double bond, then 1 for cis or -1 for trans
 };
 
 inline int smallestSharedRing(const std::vector<std::vector<int>>& rings, int centre, int first, int second) {
@@ -824,6 +835,10 @@ inline bool ringBond(const std::vector<std::vector<int>>& rings, int a, int b) {
     if (r[(i + 1) % m] == b || r[(i - 1 + m) % m] == b) return true;
   }
   return false;
+}
+inline bool flatDoubleBond(const Graph& g, const Bond& b) {   // C=C, C=N or N=N
+  auto flat = [&](int atom) { return g.atoms[atom].symbol == "C" || g.atoms[atom].symbol == "N"; };
+  return b.order == 2 && !b.aromatic && flat(b.from) && flat(b.to);
 }
 inline bool isPlanarRing(const Graph& g, const std::vector<int>& ring) {
   for (int atom : ring) {
@@ -1022,6 +1037,7 @@ inline Bounds distanceBounds(const Graph& g) {
   for (auto& bond : g.bonds) {
     bool inRing = ringBond(rings, bond.from, bond.to);
     bool rotatable = bond.geo() < 1.5 && !inRing;
+    bool stereo = flatDoubleBond(g, bond) && (!inRing || smallestSharedRing(rings, bond.from, bond.to, bond.to) >= 8);
     for (auto& first : lists[bond.from]) {
       if (first.atom == bond.to) continue;
       for (auto& second : lists[bond.to]) {
@@ -1029,7 +1045,11 @@ inline Bounds distanceBounds(const Graph& g) {
         double cis, trans;
         if (!distanceAt(first.atom, bond.from, bond.to, second.atom, 0, cis)) continue;
         if (!distanceAt(first.atom, bond.from, bond.to, second.atom, M_PI, trans)) continue;
-        if (rotatable || !inRing) setBound(first.atom, second.atom, jmin(cis, trans) - ANGLE_SLACK, jmax(cis, trans) + ANGLE_SLACK);
+        int same = stereo ? g.bonds[first.bond].sideAt(bond.from) * g.bonds[second.bond].sideAt(bond.to) : 0;
+        if (same != 0) B.torsions.push_back({first.atom, bond.from, bond.to, second.atom, same});
+        if (same > 0) setBound(first.atom, second.atom, cis - ANGLE_SLACK, cis + 4 * ANGLE_SLACK);
+        else if (same < 0) setBound(first.atom, second.atom, trans - ANGLE_SLACK, trans + 2 * ANGLE_SLACK);
+        else if (rotatable || !inRing) setBound(first.atom, second.atom, jmin(cis, trans) - ANGLE_SLACK, jmax(cis, trans) + ANGLE_SLACK);
       }
     }
   }
@@ -1092,6 +1112,10 @@ inline std::vector<std::array<int, 4>> planarQuadruples(const Graph& g, const st
     for (auto& s : lists[index]) if (g.bonds[s.bond].geo() > 1) hasPi = true;
     if (!hasPi) continue;
     q.push_back({lists[index][0].atom, lists[index][1].atom, lists[index][2].atom, index});
+  }
+  for (auto& b : g.bonds) {      // an unmarked double bond is flat, either way round
+    if (!flatDoubleBond(g, b) || (b.side[0] && b.side[1]) || lists[b.from].size() < 2 || lists[b.to].size() < 2) continue;
+    q.push_back({lists[b.from][lists[b.from][0].atom == b.to].atom, b.from, b.to, lists[b.to][lists[b.to][0].atom == b.from].atom});
   }
   return q;
 }
@@ -1268,6 +1292,22 @@ inline double boundsError(const std::vector<double>& p, const Bounds& B, const R
     double volume = signedVolume(p, q[0], q[1], q[2], q[3]);
     error += volume * volume * PLANARITY_WEIGHT;
     if (gradient) addVolumeGradient(p, q[0], q[1], q[2], q[3], 2 * volume * PLANARITY_WEIGHT, *gradient);
+  }
+  for (auto [a, b, c, d, same] : B.torsions) {     // (1 - cos(the torsion's distance from the written isomer)) / 2
+    double u[3], v[3], w[3], x[3], y[3], dx[3], dy[3], du[3], dw[3], dvx[3], dvy[3];
+    for (int k = 0; k < 3; ++k) { u[k] = p[a * 3 + k] - p[b * 3 + k]; v[k] = p[c * 3 + k] - p[b * 3 + k]; w[k] = p[d * 3 + k] - p[c * 3 + k]; }
+    cross3(u, v, x); cross3(w, v, y);
+    auto dot = [](const double* s, const double* t) { return s[0] * t[0] + s[1] * t[1] + s[2] * t[2]; };
+    double xx = dot(x, x) + 1e-6, yy = dot(y, y) + 1e-6, xy = dot(x, y), scale = -0.5 * same / std::sqrt(xx * yy);
+    error += 0.5 + scale * xy;
+    if (!gradient) continue;
+    for (int k = 0; k < 3; ++k) { dx[k] = scale * (y[k] - x[k] * xy / xx); dy[k] = scale * (x[k] - y[k] * xy / yy); }
+    cross3(v, dx, du); cross3(dx, u, dvx); cross3(v, dy, dw); cross3(dy, w, dvy);
+    auto& gr = *gradient;
+    for (int k = 0; k < 3; ++k) {
+      gr[a * 3 + k] += du[k]; gr[b * 3 + k] -= du[k] + dvx[k] + dvy[k];
+      gr[d * 3 + k] += dw[k]; gr[c * 3 + k] += dvx[k] + dvy[k] - dw[k];
+    }
   }
   for (auto& t : R.linear) {
     int a = t[0], centre = t[1], b = t[2];
