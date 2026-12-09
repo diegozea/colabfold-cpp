@@ -121,9 +121,10 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
   std::vector<size_t> order;
   std::string name = path.substr(path.find_last_of('/') + 1);
   name = name.substr(0, name.find_last_of('.'));
+  for (char& c : name) if (c <= ' ' || c > '~') c = '_';      // (a data block's name is printable ASCII with no spaces)
   FILE* f = fopen(path.c_str(), "w");
   if (!f) throw std::runtime_error("cannot write " + path + ": " + std::strerror(errno));
-  fprintf(f, "data_%s\n#\n_entry.id %s\n#\nloop_\n_entity.id\n_entity.type\n", name.c_str(), name.c_str());
+  fprintf(f, "data_%s\n#\n_entry.id '%s'\n#\nloop_\n_entity.id\n_entity.type\n", name.c_str(), name.c_str());
   for (size_t e = 0; e < firstOfEntity.size(); ++e) fprintf(f, "%zu %s\n", e + 1, chains[firstOfEntity[e]].polymer ? "polymer" : "non-polymer");
   // the polymers' types and sequences, and the chains' entities (what AF3's own reader requires)
   auto dnaRes = [](const std::string& r) { return r == "DA" || r == "DC" || r == "DG" || r == "DT"; };
