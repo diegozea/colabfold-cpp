@@ -420,10 +420,10 @@ inline A3m pairedByHits(const A3m& paired, const std::vector<int>* chainOfColumn
 
 // msa-features.js dedupeUnpairedAgainstPaired: AF3's resolve_msa_overlaps on a complex - each chain's unpaired rows that
 // repeat its query or one of its paired rows (its own columns, code for code: `keyOf`) dropped, the chains stacked side
-// by side again
+// by side again. keepGapRows: in a job's own unpairedMsa a gap row holds a hand-paired row's place, and AF3 keeps it
 template <class KeyOf>
 inline A3m dedupeUnpairedAgainstPaired(const A3m& unpaired, const A3m* paired, const std::vector<int>* chainOfColumn,
-                                       KeyOf keyOf) {
+                                       KeyOf keyOf, bool keepGapRows = false) {
   struct Range { int chain, from, to; };
   std::vector<Range> ranges;
   for (int c = 0; c < unpaired.length; ++c) {
@@ -439,10 +439,11 @@ inline A3m dedupeUnpairedAgainstPaired(const A3m& unpaired, const A3m* paired, c
     std::vector<One> rows;
     for (int row = 1; row < unpaired.depth; ++row) {
       std::string seq = unpaired.sequences[row].substr(r.from, r.to - r.from);
-      if (seq.find_first_not_of('-') == std::string::npos) continue;          // (a pad)
+      if (!keepGapRows && seq.find_first_not_of('-') == std::string::npos) continue;          // (a pad)
       if (seen.count(keyOf(unpaired.sequences[row], r.from, r.to))) continue;
       rows.push_back({seq, std::vector<int>(unpaired.deletions[row].begin() + r.from, unpaired.deletions[row].begin() + r.to)});
     }
+    while (!rows.empty() && rows.back().seq.find_first_not_of('-') == std::string::npos) rows.pop_back();   // (pads either way)
     lists.push_back(std::move(rows));
   }
   int depth = 0;
@@ -601,7 +602,8 @@ inline MsaRows af3MsaFromA3m(const Alignment& alignment, const std::vector<std::
         kept.depth = cap; kept.descriptions.resize(cap); kept.raw.resize(cap); kept.sequences.resize(cap); kept.deletions.resize(cap);
       }
     }
-    unpaired.a = dedupeUnpairedAgainstPaired(unpaired.a, pairedRows.ok ? &kept : nullptr, chainOfColumn, keyOf);
+    const bool fromJob = columnKinds != nullptr;      // (only a job's alignments name their columns' kinds)
+    unpaired.a = dedupeUnpairedAgainstPaired(unpaired.a, pairedRows.ok ? &kept : nullptr, chainOfColumn, keyOf, fromJob);
   }
   // (msa-features.js: the rows are AF3's whole 16384-row MSA - features.py's crop, paired to half - and the trunk
   // draws num_msa of them afresh every pass, shared/af3/msa-draw.js and msa_draw.h)
