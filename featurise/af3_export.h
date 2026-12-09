@@ -457,7 +457,9 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       E.t(q + ".featuresVal", val);
       E.m(q + ".featuresK", K);
     } else if (p.real) {
-      Geometry g = templateGeometry(slots[p.slot].slot, slots[p.slot].mask, tokens, D.chaiTemplates);
+      TemplateSlot read = slots[p.slot].slot;   // (openbind0: a modified residue is typed UNK, its N, CA, C and CB in ALA's slots)
+      if (D.templateModified == 3) std::replace(read.aatype.begin(), read.aatype.end(), UNK_AATYPE, 0);
+      Geometry g = templateGeometry(read, slots[p.slot].mask, tokens, D.chaiTemplates);
       E.i(q + ".distogramBin", g.bin);
       E.m(q + ".distogramBins", g.bins);
       E.t(q + ".pseudoBetaMask2d", g.pseudoBetaMask2d);
