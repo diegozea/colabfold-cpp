@@ -449,6 +449,20 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     standardMods.push_back({chain, position, c});
     modificationOf[{chain, position}] = &standardMods.back();
   }
+  // ...and rf3 atomises an unknown amino acid, as it does every residue outside the twenty: the CCD's UNK
+  FeaturiseOptions::Mod unknown{};
+  if (o.atomizeLigandBonded) {
+    Component& c = unknown.component;
+    c.code = "UNK"; c.standard = true;
+    for (auto& a : unkCcdConformer().internal) {   // N, CA, C, O, CB, CG
+      CompAtom& atom = c.atoms.emplace_back();
+      atom.name = a.name; atom.element = a.element; atom.x = a.x; atom.y = a.y; atom.z = a.z;
+    }
+    c.bonds = {{0, 1, 1}, {1, 2, 1}, {2, 3, 2}, {1, 4, 1}, {4, 5, 1}};
+    for (int ci = 0; ci < (int)chains.size(); ++ci)
+      for (int at = 0; kinds[ci] == "protein" && at < (int)chains[ci].size(); ++at)
+        if (standardCode("protein", chains[ci][at]).empty()) modificationOf.insert({{ci, at + 1}, &unknown});
+  }
 
   struct Residue { char code; std::string kind; bool terminal; bool modified; Component modification; int tokens; };
   std::vector<Residue> residues;
@@ -1554,7 +1568,7 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         // (a standard residue rf3 atomised for its ligand bond keeps its own table: the built-in standard components
         // carry no stereo column - featurise.js)
         if (whole.standard) {
-          auto st = chiralKeyTable().find(standardCode(residues[r].kind, residues[r].code));
+          auto st = chiralKeyTable().find(whole.code);
           if (st != chiralKeyTable().end()) for (auto& key : st->second) emit({key[0], key[1], key[2], key[3]}, where);
           continue;
         }
