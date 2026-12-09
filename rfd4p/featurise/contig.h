@@ -366,6 +366,14 @@ inline atoms::AtomArray insertExpandableSegment(const atoms::AtomArray* in, int 
     v.assign(1, spec == tables::ANNOTATIONS_1BODY.end() ? string() : string(spec->second.text));
     if (key == "condition_cath-label_1_residue") v[0] = "x.x.x.x";   // (the table has no text for it)
   }
+  // ...and C_IDXGRP, when present, is IndexGroup.default_annotation of the one-atom sentinel (atomworks 3.0.4
+  // ml/utils/expandable_segment.py:70-88 recomputes each present standard annotation on the sentinel ALONE;
+  // RFD4-Proteina conditions.py:202-235): its own molecule, group 0 if indexed, 1 (after the one molecule) if not.
+  // Not its chain's group: a later sync_index_groups (conditions.h) keeps the two apart, as upstream does
+  if (auto grp = sentinel.ann.ints.find("condition_index-group_1_token"); grp != sentinel.ann.ints.end()) {
+    auto idx = sentinel.ann.ints.find("condition_index_1_residue");
+    grp->second.assign(1, idx == sentinel.ann.ints.end() || idx->second[0] ? 0 : 1);
+  }
   sentinel.ann.ints["annotation_expsegmin_1_residue"] = {segMin};
   sentinel.ann.ints["annotation_expsegmax_1_residue"] = {segMax};
   sentinel.ann.ints["_expseg_uid"] = {segUid};

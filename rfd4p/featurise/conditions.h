@@ -220,7 +220,6 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
   if (originalResId.size() == n) a.site.resId = originalResId;
   // 🔴 ORDERED, because a later group's id depends on how many came before it.
   vector<std::pair<string, vector<int>>> pendingIndexGroups;
-  bool jobSetsGroups = false;
 
   for (const auto& [annotationName, values] : conditions) {
     // The registry, then the `C_SEQ_PROB_<token>` family (`resolveConditionSpec`):
@@ -401,7 +400,6 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
           }
           if (!a.ann.ints.count(full)) a.ann.ints[full] = atoms::defaultIndexGroups(a);
           for (const int idx : indices) a.ann.ints[full][idx] = group;
-          jobSetsGroups = true;
         } else if (dtype == "float") {
           // A number, which a boolean is not and NaN is not either (`Number('abc')` wrote NaN,
           // which for a sequence probability means "unspecified", silently).
@@ -448,12 +446,11 @@ inline void applyConditions(atoms::AtomArray& a, const Spec& conditions,
   if (!pendingIndexGroups.empty()) {
     vector<int> groupIds = atoms::defaultIndexGroups(a);
     const vector<int>& isIndexed = a.ann.ints["condition_index_1_residue"];
-    // `sync_index_groups`: groups already given still divide the default ones. Without a C_IDXGRP they divide
-    // only unindexed atoms, since a contig's new segment is not in the input's group for its chain.
+    // `sync_index_groups` (RFD4-Proteina conditions_reporting.py:309-329, preserve_manual_edits): two atoms share a
+    // group iff they share both the default group and the current one - for every atom, a contig's new segment too,
+    // which carries the group upstream's sentinel is given (contig.h; atomworks expandable_segment.py:70-88)
     if (const auto given = a.ann.ints.find("condition_index-group_1_token"); given != a.ann.ints.end()) {
-      auto key = [&](size_t i) {
-        return std::make_pair(groupIds[i], isIndexed[i] && !jobSetsGroups ? 0 : given->second[i]);
-      };
+      auto key = [&](size_t i) { return std::make_pair(groupIds[i], given->second[i]); };
       std::map<std::pair<int, int>, int> rank;
       for (size_t i = 0; i < n; ++i) rank[key(i)] = 0;
       int count = 0;
