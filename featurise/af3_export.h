@@ -181,8 +181,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   struct SlotMask { TemplateSlot slot; std::vector<float> mask; };
   std::vector<SlotMask> slots;
   const std::string familyOfTemplates = D.base.empty() ? D.name : D.base;
-  const bool atomisedShareTemplate = familyOfTemplates == "alphafold3" || familyOfTemplates == "protenix2" ||
-                                     familyOfTemplates == "mol1" || familyOfTemplates == "opendde";
+  const bool atomisedShareTemplate = !D.rosettafold3TemplateFeatures;
   auto buildPart = [&](const TemplatePart& p, int k) {
     std::function<int(int)> tokenOf = [&, chain = p.queryChain](int residue) {
       if (chain < 0 || chain >= (int)residuesOfChain.size() || residue < 0 || residue >= (int)residuesOfChain[chain].size()) return -1;
@@ -209,8 +208,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     // An atomised query residue's atom tokens all read that residue's template row: AF3 and Protenix gather template
     // features by standard_token_idxs, which repeats the residue's index for each of its atom tokens
     // (alphafold3/model/features.py:250,269; protenix/data/template/template_featurizer.py:205, the same line in
-    // Mol-1 and OpenDDE). The other families are not checked against their own featurisers and keep the residue's
-    // template on its first token only.
+    // Mol-1 and OpenDDE). OpenFold3, IntelliFold and Chai-1 repeat it too; rf3 has its own rule (atomizedCenters).
     if (atomisedShareTemplate) for (int t = 0; t < tokens; ++t) {
       int r = batch.residueOfToken[t];
       if (r < 0 || tokenOfResidue[r] == t) continue;
