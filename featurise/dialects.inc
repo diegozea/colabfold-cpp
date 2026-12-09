@@ -86,6 +86,7 @@ inline const std::vector<DialectKey>& dialectKeys() {
     {"atomizedUnknownMsa",                 {"false",      "false",         "false",    "false",        "true",         "true",       "false",           "false",           "false"}},
     {"atomizedBackboneBonds",              {"false",      "s:both",        "false",    "false",        "true",         "false",      "false",           "false",           "false"}},
     {"modifiedAsOneToken",                 {"false",      "false",         "true",     "false",        "false",        "false",      "false",           "false",           "false"}},
+    {"entityKey",                          {"s:residues", "s:letters",     "s:kind",   "s:kind",       "s:residues",   "s:residues", "s:residues",      "s:residues",      "s:residues"}},
     {"qblockAtomKeys",                     {"false",      "false",         "false",    "true",         "false",        "false",      "false",           "false",           "false"}},
     {"paddedAtomKeys",                     {"false",      "false",         "true",     "false",        "true",         "true",       "true",            "true",            "true"}},
     {"diffusionNoResidual",                {"false",      "false",         "false",    "false",        "true",         "true",       "false",           "false",           "false"}},
