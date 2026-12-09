@@ -280,11 +280,15 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
   std::vector<std::string> unpaired, paired;
   bool haveUnpaired = alignmentsOf(args.option("a3m"), unpaired);
   bool havePaired = alignmentsOf(args.option("paired-a3m"), paired);
+  if (havePaired && !haveUnpaired) throw std::runtime_error("--paired-a3m needs --a3m beside it");
   if (haveUnpaired) {
     bool merged = splitNonEmpty(args.option("a3m"), ',').size() == 1;
     std::map<std::string, size_t> bySequence;
-    for (size_t at = 0; at < proteins.size(); ++at) bySequence[upper(proteins[at]->sequence)] = at;
+    for (size_t at = 0; at < proteins.size(); ++at)     // (a homomer's alignment may be one copy wide: the later pieces are empty)
+      if (!bioemu2::detail::a3mRows(unpaired[at]).empty()) bySequence[upper(proteins[at]->sequence)] = at;
     for (size_t at = 0; at < proteins.size(); ++at) {
+      if (merged && !bySequence.count(upper(proteins[at]->sequence)))
+        throw std::runtime_error("the merged alignment has no columns for chain " + proteins[at]->id);
       size_t from = merged ? bySequence[upper(proteins[at]->sequence)] : at;
       proteins[at]->hasUnpaired = true;
       proteins[at]->unpairedMsa = unpaired[from];
