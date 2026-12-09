@@ -176,7 +176,7 @@ ALIGNMENT (none by default: single sequence)
   --paired-a3m=<...>       a complex's paired rows
   --max-msa=512            cluster centres
   --max-extra=1024         extra rows
-  --seed=N                 seeds which rows are sampled (0)
+  --seed=N                 seeds which rows are sampled (the first of the job's modelSeeds, else 0)
 
 TEMPLATES (one slot)
   --template=<file>:<chain>[@<query chain>][+...]

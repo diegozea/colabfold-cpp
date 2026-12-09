@@ -317,6 +317,7 @@ inline Af2Export exportAf2(const Args& args) {
   std::string sequence = upper(trimWs(args.option("sequence")));
   // the templates the job carries inline, each with its mapping, lifted out before the reader sees the job
   std::vector<std::vector<JobTemplate>> jobTemplates;
+  double jobSeed = 0;
   if (!args.option("job").empty()) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     Job job = jobFromJson(readFile(args.option("job")), &jobTemplates);
@@ -332,6 +333,8 @@ inline Af2Export exportAf2(const Args& args) {
     if (!request.ligands.empty()) throw std::runtime_error("AlphaFold 2 folds protein chains only; this job has a ligand");
     if (!request.modifications.empty()) throw std::runtime_error("AlphaFold 2 folds the standard residues only; this job has a modified residue");
     if (!request.bonds.empty()) throw std::runtime_error("AlphaFold 2 takes no declared bond; this job has one");
+    checkConstraints(request.constraints, "", "AlphaFold 2");
+    jobSeed = job.seed;
     // the page's rule (web/app.js): a job's own alignments are AlphaFold 3's and fold only with that lineage - refused
     // here as there, where they had been dropped in silence and the fold run from one row under "the file's own
     // alignments". --a3m or --search names an alignment instead, as the page's MSA dial does
@@ -401,7 +404,7 @@ inline Af2Export exportAf2(const Args& args) {
   o.recycles = (int)jsNumberOf(args.option("recycles", "3"));
   o.maxMsa = (int)jsNumberOf(args.option("max-msa", "512"));
   o.maxExtra = (int)jsNumberOf(args.option("max-extra", "1024"));
-  o.seed = jsNumberOf(args.option("seed", "0"));
+  o.seed = jsNumberOf(args.option("seed", jsNumber(jobSeed)));
   o.maskFraction = jsNumberOf(args.option("msa-mask", "0.15"));
   o.multimerClustering = isMultimer;    // (export_input.mjs: multimerClustering)
   Af2Features F = makeA3mFeatures(a3m, o);
