@@ -651,6 +651,10 @@ inline Af3Export exportAf3(const Args& args) {
     };
     bool hasU, hasP;
     auto unpaired = texts(args.option("a3m"), hasU), paired = texts(args.option("paired-a3m"), hasP);
+    // a complex's saved search (<out>.a3m): its paired block, then from ">query_unpaired" its unpaired one
+    if (const size_t at = !hasP && unpaired.size() == 1 ? unpaired[0].find("\n>query_unpaired\n") : std::string::npos; at != std::string::npos) {
+      paired.push_back(unpaired[0].substr(0, at + 1)); unpaired[0].erase(0, at + 1); hasP = true;
+    }
     if (jobAlignment && (hasU || hasP)) throw std::runtime_error("the job carries its alignments; --a3m would replace them");
     if (!jobAlignment && (hasU || hasP)) {
       alignment.present = true;
@@ -707,6 +711,8 @@ inline Af3Export exportAf3(const Args& args) {
       alignment.hasUnpairedProfile = true; alignment.unpairedProfile = many.merged.unpairedProfile;
       found.hits = many.hits;
       out.searchA3m = many.merged.a3m;      // (a complex's merged alignment, paired block first, as the page keeps it)
+      if (many.merged.hasPaired)            // (the blocks told apart, so that --a3m reads them back as they were)
+        out.searchA3m = many.merged.paired + ">query_unpaired" + many.merged.unpairedProfile.substr(many.merged.unpairedProfile.find('\n'));
       out.searchBlocks = true; out.searchHasPaired = many.merged.hasPaired;
       out.searchPaired = many.merged.paired; out.searchUnpaired = many.merged.unpaired; out.searchProfile = many.merged.unpairedProfile;
     }
