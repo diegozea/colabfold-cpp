@@ -463,6 +463,19 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
         for (auto& a : source.atoms) flagged = flagged || a.leaving;
         if (o.modifiedLeavingAtEnds && !flagged)
           for (auto& a : source.atoms) a.leaving = protein ? a.name == "OXT" : a.name == "OP3" || a.name == "O3P";
+        // (only boltz2, openbind0 and esmfold2 drop every flagged atom. The rest drop the link's own - OCS keeps its OD2, 8OG
+        // its OP2 - and all but protenix's lineage drop it unflagged too. Where the CCD flags another link atom, as for IAS, its flags stand)
+        if (!o.modifiedAsOneToken && !o.modifiedLeavingAtEnds && !o.modifiedTerminalLast) {
+          const std::string link = protein ? "OXT" : "OP3";
+          bool drops = false;
+          for (auto& a : source.atoms) if (a.name == link) drops = a.leaving || (!flagged && !o.protenixConformers);
+          std::set<int> gone;   // (...and the group at a declared bond, as for a ligand)
+          for (auto& bond : o.bonds)
+            for (const BondEnd* e : {&bond.from, &bond.to})
+              if (o.declaredBondLeavingAtoms && e->asym == ci && e->residue == at + 1)
+                for (int k : leavingGroups(source, 0, (int)source.atoms.size(), e->atom, 1)) gone.insert(k);
+          for (int k = 0; drops && k < (int)source.atoms.size(); ++k) source.atoms[k].leaving = source.atoms[k].name == link || gone.count(k);
+        }
         if (!protein && o.modifiedNucleotideKeepsOp3)   // (intellifold2, chai1: a modified nucleotide keeps its OP3)
           for (auto& a : source.atoms) if (a.name == "OP3") a.leaving = false;
         const bool endsHere = o.modifiedTerminalLast ? at == (int)chain.size() - 1 : (protein ? at == (int)chain.size() - 1 : at == 0);
