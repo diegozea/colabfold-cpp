@@ -47,7 +47,9 @@ inline Rf3Msa rf3EntityMsa(const std::string& paired, const std::string& unpaire
     size_t a = s.find_first_not_of(" \t\r"), z = s.find_last_not_of(" \t\r");
     return a == std::string::npos ? std::string() : s.substr(a, z - a + 1);
   };
-  for (size_t r = 0; r < P.size(); ++r) rows.push_back({strip(P[r].second), r ? std::to_string(900000 + (long)r) : std::string()});
+  for (size_t r = 0; r < P.size(); ++r)      // (a row with no aligned residue is ColabFold's placeholder for an organism this chain lacks)
+    if (std::any_of(P[r].second.begin(), P[r].second.end(), [](char ch) { return ch >= 'A' && ch <= 'Z'; }))
+      rows.push_back({strip(P[r].second), r ? std::to_string(900000 + (long)r) : std::string()});
   for (size_t r = rows.empty() ? 0 : 1; r < U.size(); ++r) rows.push_back({strip(U[r].second), std::string()});
   std::vector<std::pair<std::string, std::string>> kept;
   for (auto& r : rows) if (!r.first.empty()) kept.push_back(r);
