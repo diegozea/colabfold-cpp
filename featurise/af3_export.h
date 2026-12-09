@@ -77,6 +77,7 @@ inline ChainModification modifySpec(const std::string& spec, const std::string& 
 struct ComponentSource {
   std::map<std::string, Component> user;
   std::string file;                  // --ccd=<components.cif[.gz]>
+  bool rdkitBonds = false;           // boltz2: the dictionary's bonds typed by RDKit's aromaticity
   explicit ComponentSource(const Args& args) : file(args.option("ccd")) {}
   void addUserCcd(const std::string& text) {
     std::vector<size_t> starts;
@@ -93,7 +94,8 @@ struct ComponentSource {
     auto it = user.find(upper(code));
     if (it != user.end()) return it->second;
     if (const std::string* block = crosslinkerComponent(code)) return parseCcdComponent(*block);   // crosslinks.h
-    return parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code));
+    Component c = parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code));
+    return rdkitBonds ? chem::rdkitAromatic(c) : c;
   }
 };
 
@@ -602,6 +604,7 @@ inline Af3Export exportAf3(const Args& args) {
   Expanded request;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
+  components.rdkitBonds = familyBase(familyName) == "boltz2";
   Alignment alignment;
   bool jobAlignment = false;
   bool trainingHits = false;                              // a training entry's UniProt hits: paired by species at any depths

@@ -1493,4 +1493,27 @@ inline Component canonicallyNamed(Component c) {
   return c;
 }
 
+// a dictionary component's bonds typed by RDKit's aromaticity, as Boltz-2's mols/ hold them: pdbx_aromatic_flag is N on
+// guanine's six-ring, uracil, a pyridone. A metal complex is returned unchanged.
+inline Component rdkitAromatic(Component c) {
+  static const std::set<int> organic = {5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 52, 53};
+  Graph g;
+  std::map<std::string, int> index;
+  for (auto& a : c.atoms) {
+    if (!organic.count(a.element)) return c;
+    index[a.name] = (int)g.atoms.size();
+    Atom atom;
+    atom.element = a.element; atom.charge = (int)a.charge; atom.hasHydrogens = true;
+    g.atoms.push_back(atom);
+  }
+  for (auto& [x, y, order] : c.graph.bonds) {
+    const bool hx = !index.count(x), hy = !index.count(y);      // (hydrogens)
+    if (!hx && !hy) g.bonds.push_back({index[x], index[y], order == "DOUB" ? 2.0 : order == "TRIP" ? 3.0 : 1.0});
+    else if (!hx || !hy) ++g.atoms[index[hx ? y : x]].hydrogens;
+  }
+  const std::vector<int> orders = rdkitBondOrders(g);
+  for (size_t k = 0; k < c.bonds.size(); ++k) c.bonds[k].order = orders[k];
+  return c;
+}
+
 }  // namespace lf::chem
