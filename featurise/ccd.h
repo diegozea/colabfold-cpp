@@ -224,11 +224,11 @@ inline Component parseCcdComponent(const std::string& text) {
     for (const char* axis : {"x", "y", "z"})
       if (!std::isfinite(num(*row, std::string("pdbx_model_Cartn_") + axis + "_ideal"))) ideal = false;
   double centre[3] = {0, 0, 0};
-  if (!ideal && !monatomic) {
+  if (!monatomic) {   // (the ideal coordinates too: some lie far from the origin, rifaximin's by 147 A)
     const char* axes[3] = {"x", "y", "z"};
     for (int a = 0; a < 3; ++a) {
       double sum = 0;
-      for (auto* row : heavy) sum += num(*row, std::string("model_Cartn_") + axes[a]);
+      for (auto* row : heavy) sum += num(*row, ideal ? std::string("pdbx_model_Cartn_") + axes[a] + "_ideal" : std::string("model_Cartn_") + axes[a]);
       centre[a] = sum / (double)heavy.size();
     }
   }
@@ -236,8 +236,8 @@ inline Component parseCcdComponent(const std::string& text) {
     const char* axes[3] = {"x", "y", "z"};
     std::string column = ideal ? std::string("pdbx_model_Cartn_") + axes[axis] + "_ideal" : std::string("model_Cartn_") + axes[axis];
     double parsed = num(row, column);
-    if (std::isfinite(parsed)) return ideal ? parsed : jsRound((parsed - centre[axis]) * 1000) / 1000;
     if (monatomic) return 0.0;
+    if (std::isfinite(parsed)) return jsRound((parsed - centre[axis]) * 1000) / 1000;
     throw std::runtime_error(c.code + " has no usable " + axes[axis] + " coordinate");
   };
   std::map<std::string, int> byName;
