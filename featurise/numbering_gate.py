@@ -121,8 +121,11 @@ def main():
         gap = copy.deepcopy(explicit_dense)
         gap["modelResidueNumbering"] = {c: [r if r == 1 else r + 4 for r in v] for c, v in dense.items()}
         _, gap_features = export(gap, "gap")
+        # (model positions follow a token's OUTPUT chain: rosettafold3 regroups a residue bonded to a ligand into
+        # the ligand's model unit, and the residue keeps its own chain's numbering)
         residue_key, chain_key = (("residue_index", "asym_id") if args.fold_bundle
-                                  else ("batch.residueIndex", "batch.asymId"))
+                                  else ("batch.residueIndex",
+                                        "batch.outputAsymId" if "batch.outputAsymId" in original else "batch.asymId"))
         zero = int(bool(args.fold_bundle))
         model_maps = [base["modelResidueNumbering"].get(c, values) for c, values in dense.items()]
         for sequence, position, chain in zip(integers(dense_features, residue_key),
