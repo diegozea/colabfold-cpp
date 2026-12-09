@@ -82,9 +82,8 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     }
   }
   for (auto& spec : splitNonEmpty(args.option("modify"), ',')) {
-    auto parts = splitOn(spec, '@');
-    o.modifications.push_back({parts.size() > 2 ? (int)jsNumberOf(parts[2]) : 0, (int)jsNumberOf(parts.size() > 1 ? parts[1] : ""),
-                               components.get(parts[0])});
+    const ChainModification m = modifySpec(spec, sequence);
+    o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
   if (!kinds.empty()) o.chainKinds = splitOn(kinds, ',');
   if (haveJob) o.bonds = request.bonds;

@@ -50,7 +50,7 @@ INPUT
   --kinds=protein,dna,rna  each chain's kind, in order (protein when absent)
   --ligands=GOL,ATP        ligands by CCD code
   --smiles='CCO|c1ccccc1'  ligands by SMILES, '|'-separated (the conformer is built here)
-  --modify=SEP@3[@<chain>] modified residues or bases: CODE@position (1-based), comma-separated
+  --modify=SEP@3[@<chain>] modified residues or bases: CODE@position (1-based)[@chain (0-based)], comma-separated
   --ccd=<components.cif>   read every CCD component from this local dictionary (wwPDB's components.cif, or .gz)
                            instead of fetching each from the RCSB; `fetch-weights ccd` downloads one into the weights
                            directory, which is then read by default
@@ -243,7 +243,7 @@ INPUT
   --kinds=protein,dna,rna  each chain's kind, in order (protein when absent)
   --ligands=GOL,ATP        ligands by CCD code
   --smiles='CCO|c1ccccc1'  ligands by SMILES, '|'-separated
-  --modify=SEP@3[@<chain>] modified residues: CODE@position (1-based), comma-separated
+  --modify=SEP@3[@<chain>] modified residues: CODE@position (1-based)[@chain (0-based)], comma-separated
   --a3m=<a.a3m>[,<b.a3m>]  the released ef2-fast, ef2, ef2.1-fast and ef2.1 only; the fast 600M/300M read no alignment
   --ccd=<components.cif>   read CCD components from this local dictionary instead of the RCSB (as af3 does)
   --ccd-dir=<dir>          where components fetched from the RCSB are cached (default ~/.cache/localfold/ccd)

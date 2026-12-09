@@ -62,6 +62,16 @@ inline std::vector<std::string> splitNonEmpty(const std::string& s, char sep) { 
   return out;
 }
 
+// one --modify entry, CODE@position[@chain]: the position from 1, the chain from 0. One that names no residue is refused
+inline ChainModification modifySpec(const std::string& spec, const std::string& sequence) {
+  const auto parts = splitOn(spec, '@'), chains = splitNonEmpty(sequence, ':');
+  const double position = parts.size() > 1 ? jsNumberOf(parts[1]) : 0, chain = parts.size() > 2 ? jsNumberOf(parts[2]) : 0;
+  if (!jsIsInteger(chain) || chain < 0 || chain >= (double)chains.size() ||
+      !jsIsInteger(position) || position < 1 || position > (double)chains[(size_t)chain].size())
+    throw std::runtime_error("--modify=" + spec + " names no residue: CODE@<position, from 1>[@<chain number, from 0>]");
+  return {(int)chain, position, parts[0]};
+}
+
 // the job's userCCD (each data_ block a component), then a built-in crosslinker bridge, then a local CCD when one is
 // named (--ccd), else the RCSB through the cache
 struct ComponentSource {
@@ -757,9 +767,8 @@ inline Af3Export exportAf3(const Args& args) {
     }
   }
   for (auto& spec : splitNonEmpty(args.option("modify"), ',')) {
-    auto parts = splitOn(spec, '@');
-    o.modifications.push_back({parts.size() > 2 ? (int)jsParseFloat(parts[2]) : 0, (int)jsParseFloat(parts.size() > 1 ? parts[1] : ""),
-                               components.get(parts[0])});
+    const ChainModification m = modifySpec(spec, sequence);
+    o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
   if (!kinds.empty()) o.chainKinds = splitOn(kinds, ',');
   // --atomize=<position>@<chain>,...: rf3's training atomises standard residues at random (train-rf3)
