@@ -622,8 +622,7 @@ inline void legacyStereoPerception(const Graph& g, RMolecule& m) {
       };
       auto conflicting = [](const std::vector<Dir>& list) { return list.size() == 2 && list[0].dir == list[1].dir; };
       if (conflicting(begin) || conflicting(end)) {
-        bond.stereo = STEREONONE;
-        assigned = true;
+        bond.stereo = STEREONONE;   // (not a change: every round meets this bond again)
       } else {
         bond.stereo = pick(begin).dir == pick(end).dir ? STEREOZ : STEREOE;
         assigned = true;
