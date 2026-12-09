@@ -38,7 +38,7 @@ inline std::string toFixed(double v, int digits) {
 // shared/af3/structure/pdb.js linkLine: the LINK record joining two atom records (or their heads) - name 13-16,
 // residue name 18-20, chain 22, residue number 23-26, the second end from column 43
 inline std::string linkLine(const std::string& a, const std::string& b) {
-  auto end = [](const std::string& r) { return r.substr(12, 4) + " " + r.substr(17, 3) + " " + r.substr(21, 5) + " "; };
+  auto end = [](const std::string& r) { return r.substr(12, 4) + " " + r.substr(17, 3) + " " + r.substr(21, 6); };
   return "LINK        " + end(a) + std::string(15, ' ') + end(b);
 }
 
@@ -74,7 +74,7 @@ inline std::string pdbText(const Batch& b, const std::vector<float>& positions,
   const auto& symbols = elementSymbols();
   std::map<int, std::string> componentOf;
   for (auto& s : b.ligandSpans) for (int k = 0; k < s.count; ++k) componentOf[s.from + k] = s.code;
-  for (auto& s : b.modifiedSpans) for (int k = 0; k < s.count; ++k) componentOf[s.from + k] = s.code;
+  for (auto& s : b.modifiedSpans) if (!s.standard) for (int k = 0; k < s.count; ++k) componentOf[s.from + k] = s.code;
   auto atomName = [&](int slot) {
     std::string name;
     for (int c = 0; c < 4; ++c) { int code = b.displayAtomNameChars[slot * 4 + c]; if (code > 0) name += (char)(code + 32); }
@@ -107,7 +107,7 @@ inline std::string pdbText(const Batch& b, const std::vector<float>& positions,
       std::string symbol = element >= 1 && element <= (int)symbols.size() ? symbols[element - 1] : "C";
       std::string head = std::string(ligand == componentOf.end() ? "ATOM  " : "HETATM") + padStart(std::to_string(serial % 100000), 5) + " "
         + (name.size() < 4 ? padEnd(" " + name, 4) : name.substr(0, 4)) + " " + padEnd(resName, 3).substr(0, 3) + " "   // three columns (shared/af3/structure/pdb.js)
-        + CHAINS[(b.asymId[token] - 1) % (int)CHAINS.size()] + padStart(std::to_string(b.residueIndex[token]), 4) + "    ";
+        + CHAINS[(b.asymId[token] - 1) % (int)CHAINS.size()] + padEnd(padStart(std::to_string(b.residueIndex[token]), 4), 8);   // (a fifth digit takes the insertion code's column)
       if (links) headOf.emplace(std::to_string(b.asymId[token] - 1) + ":" + std::to_string(b.residueIndex[token]) + ":" + name, head);
       lines.push_back(head + padStart(toFixed(positions[slot * 3], 3), 8) + padStart(toFixed(positions[slot * 3 + 1], 3), 8)
                       + padStart(toFixed(positions[slot * 3 + 2], 3), 8)
@@ -126,7 +126,15 @@ inline std::string pdbText(const Batch& b, const std::vector<float>& positions,
     }
   };
   for (auto& s : b.ligandSpans) bondsOf(s.from, s.bonds);
-  for (auto& s : b.modifiedSpans) bondsOf(s.from, s.bonds);
+  for (auto& s : b.modifiedSpans) {
+    if (!s.oneToken) { bondsOf(s.from, s.bonds); continue; }
+    const int first = serialOfToken[s.from];     // (one token: a bond's ends are its slots, not the tokens after it)
+    for (auto& bd : s.bonds) {
+      if (bd.from >= b.dense || bd.to >= b.dense) continue;
+      partners[first + bd.from].push_back(first + bd.to);
+      partners[first + bd.to].push_back(first + bd.from);
+    }
+  }
   for (auto& [atom, bonded] : partners)
     for (size_t start = 0; start < bonded.size(); start += 4) {
       // (a serial is five digits: past 99,999 atoms it wraps - as every serial field here - so the columns stay where

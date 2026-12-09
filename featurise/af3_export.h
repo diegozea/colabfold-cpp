@@ -4,6 +4,7 @@
 //
 //   af3-featurise <out dir> --family=<model> (--job=<AF3 job.json> | --sequence=<A:B> [--kinds= --ligands= --modify=])
 //                 [--max-msa=1024] [--seed=20260831] [--a3m=<one a chain> [--paired-a3m=...]]
+//                 [--wide-tokens]   (boltz2: keep a modified residue's atoms past 24, for a port that reads any batch.dense)
 #pragma once
 #include <optional>
 #include <cstdio>
@@ -77,6 +78,7 @@ inline ChainModification modifySpec(const std::string& spec, const std::string& 
 struct ComponentSource {
   std::map<std::string, Component> user;
   std::string file;                  // --ccd=<components.cif[.gz]>
+  bool rdkitBonds = false;           // boltz2: the dictionary's bonds typed by RDKit's aromaticity
   explicit ComponentSource(const Args& args) : file(args.option("ccd")) {}
   void addUserCcd(const std::string& text) {
     std::vector<size_t> starts;
@@ -93,7 +95,8 @@ struct ComponentSource {
     auto it = user.find(upper(code));
     if (it != user.end()) return it->second;
     if (const std::string* block = crosslinkerComponent(code)) return parseCcdComponent(*block);   // crosslinks.h
-    return parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code));
+    Component c = parseCcdComponent(file.empty() ? ccdText(code) : ccdFileText(file, code));
+    return rdkitBonds ? chem::rdkitAromatic(c) : c;
   }
 };
 
@@ -181,8 +184,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   struct SlotMask { TemplateSlot slot; std::vector<float> mask; };
   std::vector<SlotMask> slots;
   const std::string familyOfTemplates = D.base.empty() ? D.name : D.base;
-  const bool atomisedShareTemplate = familyOfTemplates == "alphafold3" || familyOfTemplates == "protenix2" ||
-                                     familyOfTemplates == "mol1" || familyOfTemplates == "opendde";
+  const bool atomisedShareTemplate = !D.rosettafold3TemplateFeatures;
   auto buildPart = [&](const TemplatePart& p, int k) {
     std::function<int(int)> tokenOf = [&, chain = p.queryChain](int residue) {
       if (chain < 0 || chain >= (int)residuesOfChain.size() || residue < 0 || residue >= (int)residuesOfChain[chain].size()) return -1;
@@ -209,8 +211,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     // An atomised query residue's atom tokens all read that residue's template row: AF3 and Protenix gather template
     // features by standard_token_idxs, which repeats the residue's index for each of its atom tokens
     // (alphafold3/model/features.py:250,269; protenix/data/template/template_featurizer.py:205, the same line in
-    // Mol-1 and OpenDDE). The other families are not checked against their own featurisers and keep the residue's
-    // template on its first token only.
+    // Mol-1 and OpenDDE). OpenFold3, IntelliFold and Chai-1 repeat it too; rf3 has its own rule (atomizedCenters).
     if (atomisedShareTemplate) for (int t = 0; t < tokens; ++t) {
       int r = batch.residueOfToken[t];
       if (r < 0 || tokenOfResidue[r] == t) continue;
@@ -459,7 +460,9 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
       E.t(q + ".featuresVal", val);
       E.m(q + ".featuresK", K);
     } else if (p.real) {
-      Geometry g = templateGeometry(slots[p.slot].slot, slots[p.slot].mask, tokens, D.chaiTemplates);
+      TemplateSlot read = slots[p.slot].slot;   // (openbind0: a modified residue is typed UNK, its N, CA, C and CB in ALA's slots)
+      if (D.templateModified == 3) std::replace(read.aatype.begin(), read.aatype.end(), UNK_AATYPE, 0);
+      Geometry g = templateGeometry(read, slots[p.slot].mask, tokens, D.chaiTemplates);
       E.i(q + ".distogramBin", g.bin);
       E.m(q + ".distogramBins", g.bins);
       E.t(q + ".pseudoBetaMask2d", g.pseudoBetaMask2d);
@@ -602,6 +605,7 @@ inline Af3Export exportAf3(const Args& args) {
   Expanded request;
   std::vector<std::vector<JobTemplate>> jobTemplates;
   ComponentSource components(args);
+  components.rdkitBonds = familyBase(familyName) == "boltz2";
   Alignment alignment;
   bool jobAlignment = false;
   bool trainingHits = false;                              // a training entry's UniProt hits: paired by species at any depths
@@ -833,6 +837,14 @@ inline Af3Export exportAf3(const Args& args) {
     o.modifications.push_back({m.chain, (int)m.position, components.get(m.code)});
   }
   if (!kinds.empty()) o.chainKinds = splitOn(kinds, ',');
+  // (UNK on an X, as a job made from an mmCIF may list it, modifies nothing: the labs' code reads it as the plain X)
+  const auto typed = splitNonEmpty(sequence, ':');
+  o.modifications.erase(std::remove_if(o.modifications.begin(), o.modifications.end(), [&](const FeaturiseOptions::Mod& m) {
+    for (auto& bond : o.bonds)   // (unless a bond names its CB or CG, which an X may lack)
+      for (const BondEnd* e : {&bond.from, &bond.to})
+        if (e->asym == m.chain && e->residue == m.position && (e->atom == "CB" || e->atom == "CG")) return false;
+    return m.component.code == "UNK" && typed.at(m.chain).at(m.position - 1) == 'X' && !D.unknownMasked;   // (opendde_v2 masks an X)
+  }), o.modifications.end());
   // --atomize=<position>@<chain>,...: rf3's training atomises standard residues at random (train-rf3)
   for (auto& spec : splitNonEmpty(args.option("atomize"), ',')) {
     if (!D.atomizeLigandBonded) throw std::runtime_error("--atomize: " + familyName + " does not atomise a standard residue");
@@ -909,6 +921,8 @@ inline Af3Export exportAf3(const Args& args) {
   { // the Protenix lineage's CCD restype and CCD-ligand caps (featurise.h ccdRestype, isCcdLigandEnd)
     const std::string lineage = D.base.empty() ? D.name : D.base;
     o.ccdRestype = o.ccdLigandBackboneBonds = lineage == "protenix2" || lineage == "mol1" || lineage == "opendde";
+    o.typedQueryRow = o.ccdRestype && !D.unknownMasked;   // (this and the next: not checked against OpenDDE 2.0.0)
+    o.ccdLigandRestype = o.typedQueryRow && args.option("template-slots").empty();   // (--template-slots: a training entry)
   }
   o.unresolvedLeavingAtoms = D.unresolvedLeavingAtoms; o.ligandMsaUnk = D.ligandMsaUnk;
   o.atomizeLigandBonded = D.atomizeLigandBonded; o.declaredBondCharge = D.declaredBondCharge;
@@ -917,7 +931,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.paddedAtomKeys = D.paddedAtomKeys; o.qblockAtomKeys = D.qblockAtomKeys;
   o.atomizedElementNames = D.atomizedElementNames; o.atomizedUnknownRestype = D.atomizedUnknownRestype;
   o.atomizedUnknownMsa = D.atomizedUnknownMsa; o.atomizedBackboneBonds = D.atomizedBackboneBonds;
-  o.modifiedAsOneToken = D.modifiedAsOneToken;
+  o.modifiedAsOneToken = D.modifiedAsOneToken; o.entityKey = D.entityKey;
   o.terminalAtoms = D.dropTerminalAtoms == 1 ? 1 : D.dropTerminalAtoms == 2 ? 2 : 0;
   // AlphaFold 3's query-only alignment (alphafold3/model/features.py:510-572): every chain's unpaired MSA is its query,
   // and so is its "paired" one; a monomer or homomer keeps both (no deduplication without pairing), a heteromer pairs
@@ -927,6 +941,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
   for (auto& k : msaColumnKinds) if (k != "protein") o.msaCoversNucleic = true;
+  o.wideTokens = args.has("wide-tokens");
   Batch batch = featuriseProtein(sequence, o);
   // chai-1: with no alignment, or one holding nothing but each chain's query (ColabFold ebbd90d), an all-gap one; with
   // one, its own profile, single-sequence context and row deduplication (chai_msa.h)
@@ -1091,7 +1106,7 @@ inline Af3Export exportAf3(const Args& args) {
   batch.residueIndex = numberedResidues(batch, numbering.model);
   addBatch(E, batch, !D.chaiTokenEmbedding);
   E.i("batch.outputAsymId", batch.outputAsymId);
-  if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch);
+  if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch, o);
   E.i("batch.contactClasses", af3ContactClasses(batch));
   if (D.structuralTokens) addStructural(E, batch);
   out.tokens = batch.tokens;

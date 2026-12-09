@@ -9,7 +9,7 @@
 //               first and zero-pads the rest. With a real template both pad the rest with 0. And an unknown
 //               polymer residue (UNK, N, DN) is a masked design position (data/design/model_view.py): every MSA row
 //               GAP there but the query's, its profile from that, no deletions, no template atoms, a template's
-//               restype UNK at a protein one (af3_export.h unknownMaskedTokens).
+//               restype UNK at a protein one (af3_export.h unknownMaskedTokens), which keeps the backbone's atoms alone.
 // (included by dialect.h inside namespace lf)
 
 struct FamilyVariant {
@@ -20,7 +20,7 @@ struct FamilyVariant {
 
 inline const std::vector<FamilyVariant>& familyVariants() {
   static const std::vector<FamilyVariant> v = {
-      {"opendde_v2", "opendde", {{"emptyTemplateGapAll", "true"}, {"unknownMasked", "true"}}},
+      {"opendde_v2", "opendde", {{"emptyTemplateGapAll", "true"}, {"unknownMasked", "true"}, {"ccdUnknownResidue", "false"}}},
   };
   return v;
 }

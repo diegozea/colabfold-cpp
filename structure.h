@@ -38,7 +38,8 @@ inline std::vector<ScoreAtom> pdbAtoms(std::istream& in, std::vector<float>* coo
     }
     a.het = !line.compare(0, 6, "HETATM");
     a.name = trim(line.substr(12, 4)); a.res = trim(line.substr(17, 3)); a.comp = a.res; a.chain = line.substr(21, 1);
-    a.seq = std::stoi(line.substr(22, 4)); a.icode = line[26];
+    a.seq = std::stoi(line.substr(22, 5));      // (from residue 10,000 on, the insertion code's column holds a digit: pdb.h)
+    a.icode = line[26] >= '0' && line[26] <= '9' ? ' ' : line[26];
     // (to the line's end, not columns 77-78: template.pdb's x holds the atom's slot, and from slot 10,000 on it is nine
     // characters in an eight-character field - every column after it one to the right, so a chlorine read " C" and was
     // written to the mmCIF as carbon; a one-letter element read blank and fell back to its name's first letter)
@@ -120,9 +121,10 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
   std::vector<size_t> order;
   std::string name = path.substr(path.find_last_of('/') + 1);
   name = name.substr(0, name.find_last_of('.'));
+  for (char& c : name) if (c <= ' ' || c > '~') c = '_';      // (a data block's name is printable ASCII with no spaces)
   FILE* f = fopen(path.c_str(), "w");
   if (!f) throw std::runtime_error("cannot write " + path + ": " + std::strerror(errno));
-  fprintf(f, "data_%s\n#\n_entry.id %s\n#\nloop_\n_entity.id\n_entity.type\n", name.c_str(), name.c_str());
+  fprintf(f, "data_%s\n#\n_entry.id '%s'\n#\nloop_\n_entity.id\n_entity.type\n", name.c_str(), name.c_str());
   for (size_t e = 0; e < firstOfEntity.size(); ++e) fprintf(f, "%zu %s\n", e + 1, chains[firstOfEntity[e]].polymer ? "polymer" : "non-polymer");
   // the polymers' types and sequences, and the chains' entities (what AF3's own reader requires)
   auto dnaRes = [](const std::string& r) { return r == "DA" || r == "DC" || r == "DG" || r == "DT"; };
@@ -205,12 +207,13 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
   if (!links.empty()) {
     fprintf(f, "#\nloop_\n_struct_conn.id\n_struct_conn.conn_type_id\n");
     for (int p : {1, 2}) fprintf(f, "_struct_conn.ptnr%d_label_asym_id\n_struct_conn.ptnr%d_label_comp_id\n"
-      "_struct_conn.ptnr%d_label_seq_id\n_struct_conn.ptnr%d_auth_seq_id\n_struct_conn.ptnr%d_label_atom_id\n", p, p, p, p, p);
+      "_struct_conn.ptnr%d_label_seq_id\n_struct_conn.ptnr%d_auth_seq_id\n_struct_conn.ptnr%d_label_atom_id\n"
+      "_struct_conn.ptnr%d_auth_asym_id\n", p, p, p, p, p, p);   // (a glycan's sugars are told apart only by the auth ids)
     for (size_t k = 0; k < links.size(); ++k) {
       fprintf(f, "%zu covale", k + 1);
       for (size_t i : {links[k].first, links[k].second}) {
         const auto& a = atoms.at(i);
-        fprintf(f, " %s %s %s %d \"%s\"", a.chain.c_str(), a.comp.c_str(), labelSeq.at(i).c_str(), a.seq, a.name.c_str());
+        fprintf(f, " %s %s %s %d \"%s\" %s", a.chain.c_str(), a.comp.c_str(), labelSeq.at(i).c_str(), a.seq, a.name.c_str(), a.chain.c_str());
       }
       fprintf(f, "\n");
     }

@@ -31,11 +31,11 @@ inline std::vector<ScoreAtom> scoreAtoms(const std::string& dataDir) {
     // wraps, and two chains sharing a letter were scored - and written to the mmCIF - as one
     out = pdbAtoms(tf, nullptr);
     const int* asym = M.i(M.has("batch.outputAsymId") ? "batch.outputAsymId" : "batch.asymId"); int dense = (int)M.meta("batch.dense");
-    const int *isLigand = M.i("batch.isLigand"), *isDna = M.i("batch.isDna"), *isRna = M.i("batch.isRna");
+    const int *residue = M.i("batch.residueOfToken"), *isDna = M.i("batch.isDna"), *isRna = M.i("batch.isRna");
     for (auto& a : out) {
       int token = a.slot / dense;
       a.chain = chainLabel(asym[token]);
-      a.molecule = isLigand[token] ? 4 : isDna[token] ? 2 : isRna[token] ? 3 : 1;
+      a.molecule = residue[token] < 0 ? 4 : isDna[token] ? 2 : isRna[token] ? 3 : 1;   // (a one-token free amino acid is not isLigand)
     }
     // ...and each ligand's and modified residue's whole code from the featuriser's components.txt (A1J91, which the
     // PDB's three columns keep as A1J); absent from an older featuriser's directory, the three columns stand
@@ -293,8 +293,10 @@ inline double rankingScore(double ptm, double iptm, const StructureScores& s) {
 // Mol-1's written C-termini (dialect rebuildCterminalOxygens; mol/runner/inference.py fix_cterminal_carboxyl_oxygens,
 // af3-any-model mol1_rebuild_cterminal_oxygens): each chain's LAST residue with C, CA, O and OXT keeps the oxygen nearer
 // C as O, and OXT becomes its reflection across the C->CA axis - after the confidences, on the coordinates written
+// (OpenDDE 1.1.1, data/utils.py _repair_terminal_oxt_coordinates: only a protein chain's invalid OXT, off a sound CA, C, O)
 inline std::vector<float> writtenCoordinates(const std::vector<float>& x) {
-  if (!M.flag("trunk.dialect.rebuildCterminalOxygens")) return x;
+  const bool invalidOnly = M.flag("trunk.dialect.structuralTokens");
+  if (!invalidOnly && !M.flag("trunk.dialect.rebuildCterminalOxygens")) return x;
   std::vector<float> y = x;
   const FoldAtoms& fa = foldAtoms();
   for (auto& c : fa.chains) {
@@ -306,7 +308,13 @@ inline std::vector<float> writtenCoordinates(const std::vector<float>& x) {
     auto a = P("C"), ca = P("CA"), o = P("O"), oxt = P("OXT");
     auto dist = [](const std::array<double, 3>& p, const std::array<double, 3>& q) {
       return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])); };
-    const auto b = dist(o, a) <= dist(oxt, a) ? o : oxt;
+    auto bonded = [&](const std::array<double, 3>& p, double lo, double hi) { return dist(p, a) >= lo && dist(p, a) <= hi; };
+    const bool valid = bonded(oxt, 1.0, 1.7) && dist(oxt, o) >= 1.8;
+    const bool amino = c.protein || c.residues.back().aa != 'X';   // (a free amino acid is a protein chain to OpenDDE)
+    // (a free amino acid can lose either oxygen, and then keeps the nearer one, as in Mol-1)
+    const bool oxtOnly = invalidOnly && !(amino && !c.protein && std::max(dist(o, a), dist(oxt, a)) > 2.0);
+    if (oxtOnly && (valid || !amino || !bonded(ca, 1.3, 1.7) || !bonded(o, 1.0, 1.5))) continue;
+    const auto b = oxtOnly || dist(o, a) <= dist(oxt, a) ? o : oxt;
     const double len = std::max(dist(ca, a), 1e-8);
     std::array<double, 3> u, v; double vu = 0;
     for (int k = 0; k < 3; ++k) { u[k] = (ca[k] - a[k]) / len; v[k] = b[k] - a[k]; vu += v[k] * u[k]; }

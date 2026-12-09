@@ -2474,7 +2474,17 @@ inline void setDirections(Graph& graph, const std::vector<DoubleMark>& doubles) 
     Bond& b = graph.bonds[bondOf.at(key(x, y))];
     b.direction = b.from == x ? d : flip(d);
   };
-  for (const auto& d : doubles) {
+  for (auto todo = doubles; !todo.empty();) {
+    // a polyene in chain order: two of its bonds marked independently can leave the one between them no choice
+    auto next = std::find_if(todo.begin(), todo.end(), [&](const auto& e) {
+      for (int end : {e.a, e.b})
+        for (int x : around[end])
+          if (going(end, x) != 0) return true;
+      return false;
+    });
+    if (next == todo.end()) next = todo.begin();
+    const auto d = *next;
+    todo.erase(next);
     const int a = d.a, b = d.b;
     const bool cis = d.cis;
     std::vector<int> sideA, sideB;
@@ -2511,6 +2521,11 @@ inline void setDirections(Graph& graph, const std::vector<DoubleMark>& doubles) 
     } else if ((da == db) == want) {
       throw std::runtime_error("inchi-order: conflicting double-bond directions");
     }
+    // each end's other bond too, which may be the one that leads to the next double bond
+    for (int x : sideA)
+      if (going(x, a) == 0) setGoing(x, a, flip(going(refA, a)));
+    for (int x : sideB)
+      if (going(b, x) == 0) setGoing(b, x, flip(going(b, refB)));
   }
 }
 

@@ -18,7 +18,7 @@ inline std::vector<int> af3ContactClasses(const Batch& b) {
   std::vector<int> classes(b.tokens, 22);
   for (int t = 0; t < b.tokens; ++t) {
     int restype = b.aatype[t];
-    if (restype >= 22) classes[t] = 0;
+    if (restype >= 22 || b.isDna[t] || b.isRna[t]) classes[t] = 0;   // (a modified base may be typed UNK)
     else if (restype < 20) classes[t] = 2 + restype;
   }
   for (auto& s : b.ligandSpans)
@@ -27,7 +27,7 @@ inline std::vector<int> af3ContactClasses(const Batch& b) {
 }
 
 // esm2Inputs: each protein chain's [BOS, residues, EOS] in ESM2's vocabulary, and each token's row (-1: none)
-inline void addEsm2Inputs(Entries& e, const Batch& b) {
+inline void addEsm2Inputs(Entries& e, const Batch& b, const FeaturiseOptions& o) {
   static const std::string LETTERS = "ARNDCQEGHILKMFPSTWYV";
   static const std::map<char, int> VOCAB = {{'L', 4}, {'A', 5}, {'G', 6}, {'V', 7}, {'S', 8}, {'E', 9}, {'R', 10},
     {'T', 11}, {'I', 12}, {'D', 13}, {'P', 14}, {'K', 15}, {'Q', 16}, {'N', 17}, {'F', 18}, {'Y', 19}, {'M', 20},
@@ -48,6 +48,9 @@ inline void addEsm2Inputs(Entries& e, const Batch& b) {
     if (residues.empty()) continue;
     ids.push_back(0);
     for (int r : residues) {
+      // (a modified residue's restype is unknown, but ESM2 reads its component's one-letter code: S for SEP, X for a cap)
+      for (auto& m : o.modifications)
+        if (m.chain == chain && m.position == r - residues[0] + 1) letterOf[r] = (LETTERS + "X")[proteinLetterAatype(m.component.oneLetter)];
       auto l = letterOf.find(r);
       ids.push_back(VOCAB.at(l == letterOf.end() ? 'X' : l->second));
       rowOfResidue[r] = row++;
@@ -204,9 +207,10 @@ inline void addStructural(Entries& e, const Batch& b) {
   s.residueOfToken = take(b.residueOfToken);
   s.seqMask.resize(n);
   for (int i = 0; i < n; ++i) s.seqMask[i] = b.seqMask[L.parent[i]];
+  // the residue batch's atom windows: OpenDDE cuts them once, zero-padded, on the residues' atom order (OXT last)
   std::vector<int> realAtoms;
-  for (int i = 0; i < size; ++i) if (s.refMask[i] != 0) realAtoms.push_back(i);
-  atomGathers(s, realAtoms, L.pseudoBetaSlot, false, false);
+  for (int slot : L.residueAtomGather) if (slot >= 0) realAtoms.push_back(slot);
+  atomGathers(s, realAtoms, L.pseudoBetaSlot, true, false);
   std::vector<float> bondMatrix((size_t)n * n, 0);
   if (b.hasBonds) {
     for (int i = 0; i < n; ++i)
