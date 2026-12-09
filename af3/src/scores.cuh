@@ -31,11 +31,11 @@ inline std::vector<ScoreAtom> scoreAtoms(const std::string& dataDir) {
     // wraps, and two chains sharing a letter were scored - and written to the mmCIF - as one
     out = pdbAtoms(tf, nullptr);
     const int* asym = M.i(M.has("batch.outputAsymId") ? "batch.outputAsymId" : "batch.asymId"); int dense = (int)M.meta("batch.dense");
-    const int *isLigand = M.i("batch.isLigand"), *isDna = M.i("batch.isDna"), *isRna = M.i("batch.isRna");
+    const int *residue = M.i("batch.residueOfToken"), *isDna = M.i("batch.isDna"), *isRna = M.i("batch.isRna");
     for (auto& a : out) {
       int token = a.slot / dense;
       a.chain = chainLabel(asym[token]);
-      a.molecule = isLigand[token] ? 4 : isDna[token] ? 2 : isRna[token] ? 3 : 1;
+      a.molecule = residue[token] < 0 ? 4 : isDna[token] ? 2 : isRna[token] ? 3 : 1;   // (a one-token free amino acid is not isLigand)
     }
     // ...and each ligand's and modified residue's whole code from the featuriser's components.txt (A1J91, which the
     // PDB's three columns keep as A1J); absent from an older featuriser's directory, the three columns stand
