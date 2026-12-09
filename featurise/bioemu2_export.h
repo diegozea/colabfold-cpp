@@ -221,7 +221,10 @@ inline Bioemu2Export exportBioemu2(const Args& args) {
     json = parseJson(text + "]}");
   }
   bioemu2::Job job = bioemu2::jobFromAf3Json(json);
-  std::string mode = args.option("mode", "structure");
+  // (--propagate-from implies equilibrium mode)
+  const bool propagating = !args.option("propagate-from").empty();
+  std::string mode = args.option("mode", propagating ? "equilibrium" : "structure");
+  if (propagating && mode != "equilibrium") throw std::runtime_error("--propagate-from samples in equilibrium mode, not --mode=" + mode);
   if (mode != "structure" && mode != "equilibrium") throw std::runtime_error("--mode=" + mode + ": structure or equilibrium");
 
   // the components: the job's userCCD, the fixtures, a local dictionary (--ccd), else the per-component cache / RCSB

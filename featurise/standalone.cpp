@@ -318,7 +318,7 @@ INPUT
   (no templates and no search: bring an alignment with --a3m or in the job)
 
 MODE
-  --mode=structure         one most-likely structure a sample (default)
+  --mode=structure         one most-likely structure a sample (default, except with --propagate-from)
   --mode=equilibrium       samples of the equilibrium ensemble
   --contacts=<file.json>   contact restraints (BioEmu2's Contact list; see bioemu2/README.md)
   --propagate-from=<pdb|cif> [--lag-ns=<ns>] [--propagation-steps=<k>]
