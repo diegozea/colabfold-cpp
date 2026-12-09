@@ -782,6 +782,23 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
     if (added && from == to) continue;
     declared.push_back({from, to, 5, added});
   }
+  // protenix and OpenDDE bond a terminal ACE or NME cap to its chain (_add_bonds_to_terminal_residues), and keep that as
+  // a token bond, declared or not
+  if (o.ccdLigandBackboneBonds)
+    for (auto& s : b.modifiedSpans) {
+      const int chain = chainOfResidue[s.residue], at = withinChain[s.residue], last = (int)chains[chain].size() - 1;
+      const int first = s.code == "ACE" && at == 0 ? s.residue : s.code == "NME" && at == last ? s.residue - 1 : -1;
+      if (first < 0 || last < 1 || kinds[chain] != "protein") continue;
+      auto tokenOf = [&](int residue, const char* atom) {
+        const int t = (int)(std::find(b.residueOfToken.begin(), b.residueOfToken.end(), residue) - b.residueOfToken.begin());
+        if (!residues[residue].modified) return t;
+        const auto& atoms = residues[residue].modification.atoms;
+        for (size_t k = 0; k < atoms.size(); ++k) if (atoms[k].name == atom) return t + (int)k;
+        return -1;
+      };
+      const int from = tokenOf(first, "C"), to = tokenOf(first + 1, "N");
+      if (from >= 0 && to >= 0) declared.push_back({from, to, 1, true});
+    }
   // rf3's charge on an atom a declared bond forms on (featurise.js declaredBondCharge)
   if (o.declaredBondCharge && !o.bonds.empty()) {
     std::vector<std::pair<BondEnd, int>> counted;
