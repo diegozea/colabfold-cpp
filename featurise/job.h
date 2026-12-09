@@ -781,7 +781,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   for (auto& b : bonds) if (!ligandAsyms.count(b.fromAsym) && !ligandAsyms.count(b.toAsym)) ++polymerPolymer;
   if (polymerPolymer > 0)
     out.notes.push_back(std::to_string(polymerPolymer) + " of " + std::to_string(bonds.size())
-                        + " bonded pairs join two polymer residues: Boltz-2 reads them, Protenix and OpenDDE where the residues"
+                        + " bonded pairs join two polymer residues: Boltz-2 and ESMFold2 read them, Protenix and OpenDDE where the residues"
                           " are not adjacent, and the other models do not (as their own featurisers)");
   if (const Json* seeds = job.get("modelSeeds"); seeds != nullptr) {
     std::vector<const Json*> list;

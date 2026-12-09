@@ -93,6 +93,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
   // featuriseForEsmfold2: AF3's featuriser with no terminal atoms, symmetric bonds and an atomised residue bonded in
   o.terminalAtoms = 1;
   o.symmetriseBonds = true;
+  o.declaredPolymerBonds = 1;        // (esm's compute_token_bonds adds every declared bond, polymer-polymer too)
   o.keepLigandLeavingAtoms = true;   // (featuriseForEsmfold2: an unbonded glycan keeps its O1)
   o.declaredBondLeavingAtoms = true; // (...and the leaving group at a declared bond goes)
   o.modifiedTerminalLast = true;     // (a modified residue's leaving atoms kept only as the chain's last)
