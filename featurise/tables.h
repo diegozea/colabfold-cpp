@@ -67,6 +67,7 @@ struct FamilyFlags {             // (dialect.h familyFlagsOf: each field from it
   bool canonicalSmilesNames;        // boltz2, intellifold2: a SMILES ligand's atoms named element + RDKit canonical rank (canon_rank.h)
   bool emptyTemplateGapAll;         // opendde_v2 (OpenDDE 2.0.0): with no template anywhere, EVERY slot GAP - 1.1.0 gaps one
   bool unknownMasked;               // opendde_v2: an unknown polymer residue a masked position - no MSA or template identity
+  bool msaFree;                     // helico: no MSA module, and the profile and deletion mean zero (no alignment signal)
 };
 // shared/af3/featurise/boltz2-conformers.js: a residue's stored atoms in Boltz-2's raw frame
 struct RawAtom { const char* name; double x, y, z; };

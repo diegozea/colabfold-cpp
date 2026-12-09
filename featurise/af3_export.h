@@ -28,6 +28,7 @@
 #include "tables.h"
 #include "search.h"
 #include "templates.h"
+#include "helico_contacts.h"
 
 namespace lf {
 
@@ -991,6 +992,20 @@ inline Af3Export exportAf3(const Args& args) {
     }
   }
   if (D.unknownMasked) clearUnknownMsa(batch, unknownMaskedTokens(batch));   // (after every family's own MSA rows)
+  // helico (msaFree): trained with no alignment by any route - the port skips the MSA module, and s_inputs' profile and
+  // deletion mean are zero whatever the job's alignment held (Helico's model/features.py build_s_inputs, use_msa=False)
+  if (D.msaFree) {
+    std::fill(batch.profile.begin(), batch.profile.end(), 0.0f);
+    std::fill(batch.deletionMean.begin(), batch.deletionMean.end(), 0.0f);
+  }
+  // helico's contact map (helico_contacts.h), which no other family reads: refused for them rather than dropped
+  if (!args.option("contacts").empty()) {
+    if (dialectRow(familyName).name != "helico")
+      throw std::runtime_error("--contacts is Helico's contact map (--model=helico); " + familyName + " reads none");
+    out.said.push_back(helicoContactState(batch, args.option("contacts"), readFile(args.option("contacts")), args.option("contacts-top")));
+  } else if (!args.option("contacts-top").empty()) {
+    throw std::runtime_error("--contacts-top cuts a --contacts file, and there is none");
+  }
   // the trunk's rows a pass, drawn afresh each (msa_draw.h): AF3's num_msa 1024, or the family's own (dialect msaDepth:
   // OpenDDE's msa_depth 1280, config/data.py)
   const std::string stated = dialectRow(familyName).value("msaDepth");

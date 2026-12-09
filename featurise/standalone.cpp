@@ -41,6 +41,8 @@ MODELS (--model=)
                  (chai1 also downloads ESM2 3B, 2.5 GB)
   opendde_v2     OpenDDE-v2 (Aureka, OpenDDE-v2 Community License): free for research and internal use; running it
                  as a service for others needs prior notice to Aureka (ai@aureka.com)
+  helico         Helico (Apache-2.0): Protenix v1 conditioned on a contact map instead of an alignment (--contacts=);
+                 its weights are not published - converted ones are read from <weights-dir>/af3am-helico/
 
 INPUT
   --job=<job.json>         an AlphaFold 3 job file, either dialect: proteins, DNA, RNA, ligands (CCD or SMILES),
@@ -55,6 +57,9 @@ INPUT
                            instead of fetching each from the RCSB; `fetch-weights ccd` downloads one into the weights
                            directory, which is then read by default
   --ccd-dir=<dir>          where components fetched from the RCSB are cached (default ~/.cache/localfold/ccd)
+  --contacts=<file>        --model=helico's contact map: cf-mfold's contacts.json (its top L pairs) or text, a pair
+                           a line, `i j` or `A:i B:j` [present|absent]; unlisted pairs unknown, |i-j| < 6 dropped
+  --contacts-top=N         take the first N pairs of --contacts (a contacts.json: L, the residues)
 
 ALIGNMENT (none by default: single sequence)
   --search                 the protein chains' alignments from the ColabFold MMseqs2 server, paired for a
@@ -747,7 +752,8 @@ static int bioemu2(Run& run, int (*fold)(int, char**), const char* argv0) {
 // name rather than dropped - a template handed to ESMFold2 must not fold as though it were not there
 static const std::set<std::string>& readsInput(const std::string& port) {
   static const std::set<std::string> AF3 = {"job", "sequence", "a3m", "paired-a3m", "search", "search-templates", "template",
-                                            "template-search-chains", "kinds", "ligands", "smiles", "modify", "max-msa", "no-span-chains", "ccd"};
+                                            "template-search-chains", "kinds", "ligands", "smiles", "modify", "max-msa", "no-span-chains", "ccd",
+                                            "contacts", "contacts-top"};   // (contacts: helico's alone - af3_export.h refuses the rest)
   static const std::set<std::string> AF2 = {"job", "sequence", "a3m", "paired-a3m", "search", "template", "template-search-chains",
                                             "max-msa", "max-extra", "msa-mask", "template-pad"};
   static const std::set<std::string> EF2 = {"job", "sequence", "a3m", "kinds", "ligands", "smiles", "modify", "ccd", "max-msa"};

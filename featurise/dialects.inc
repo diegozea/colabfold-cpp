@@ -119,6 +119,7 @@ inline const std::vector<DialectKey>& dialectKeys() {
     {"canonicalSmilesNames",               {"false",      "false",         "true",     "true",         "false",        "false",      "false",           "false",           "false"}},
     {"emptyTemplateGapAll",                {"false",      "false",         "false",    "false",        "false",        "false",      "false",           "false",           "false"}},
     {"unknownMasked",                      {"false",      "false",         "false",    "false",        "false",        "false",      "false",           "false",           "false"}},
+    {"msaFree",                            {"false",      "false",         "false",    "false",        "false",        "false",      "false",           "false",           "false"}},
     {"sampler.gamma0",                     {"",           "",              "0.8",      "",             "",             "",           "",                "",                ""}},
     {"sampler.gammaMin",                   {"",           "",              "1",        "",             "",             "",           "",                "",                ""}},
     {"sampler.noiseScale",                 {"",           "",              "1.003",    "",             "",             "",           "",                "",                ""}},

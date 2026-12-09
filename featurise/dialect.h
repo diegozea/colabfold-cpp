@@ -182,6 +182,7 @@ inline FamilyFlags familyFlagsOf(const DialectRow& r) {
   f.canonicalSmilesNames = flag(r, "canonicalSmilesNames");
   f.emptyTemplateGapAll = flag(r, "emptyTemplateGapAll");
   f.unknownMasked = flag(r, "unknownMasked");
+  f.msaFree = flag(r, "msaFree");
   return f;
 }
 
