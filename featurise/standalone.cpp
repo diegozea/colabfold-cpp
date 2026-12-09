@@ -495,6 +495,7 @@ static int af3Client(Run& run) {
 // first warm - each line featurised on a thread while the ones before it fold (the fold waits for each in turn, and
 // stops at one whose featurisation failed)
 static std::vector<std::string> BATCH_DIRS;
+static const std::set<std::string>& readsInput(const std::string& port);
 static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const std::vector<std::string>& extra,
                     int (*fold)(int, char**), const char* argv0) {
   std::ifstream file(run.args.option("batch"));
@@ -507,8 +508,13 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
     outputFolder(absolute(w[0]));
     outs.push_back(w[0]);
     w.erase(w.begin());
-    // (the command's own input flags apply to every line, after the line's own)
-    for (auto& f : run.list) if (inputFlags().count(flagName(f))) w.push_back(f);
+    w.erase(std::find_if(w.begin(), w.end(), [](const std::string& f) { return f[0] == '#'; }), w.end());   // (a comment)
+    for (auto& f : w)
+      if (!readsInput("af3").count(flagName(f)))
+        throw std::runtime_error("--batch (" + outs.back() + "): " + f + " is not a flag a line takes (only its input's: the "
+                                 "fold's own, such as --seed and --samples, go on the command)");
+    // (the command's own input flags apply to every line, after the line's own; and its seed, for the conformers' draw)
+    for (auto& f : run.list) if (inputFlags().count(flagName(f)) || flagName(f) == "seed") w.push_back(f);
     lines.push_back(w);
   }
   if (lines.empty()) throw std::runtime_error("no folds in " + run.args.option("batch"));
