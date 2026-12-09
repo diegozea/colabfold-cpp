@@ -37,10 +37,11 @@ inline std::vector<int> msaDraw(uint64_t seed, int pass, int rows, int count) {
 inline uint32_t msaSeedKey(uint64_t seed) { return msaMix32((uint32_t)seed ^ msaMix32((uint32_t)(seed >> 32))); }
 
 // protenix's rows for a pass (msa-draw.js msaNativeRows): a count uniform in [1, rows], then that many rows, ascending
-inline std::vector<int> msaNativeRows(uint64_t seed, int pass, int rows) {
+// - at most cutoff of them (its sample_cutoff; --max-msa)
+inline std::vector<int> msaNativeRows(uint64_t seed, int pass, int rows, int cutoff = INT32_MAX) {
   uint32_t state = msaMix32(msaSeedKey(seed) + (uint32_t)(pass + 1) * 0x9e3779b9u + 0x632be5abu);
   auto next = [&]() { state += 0x9e3779b9u; return msaMix32(state); };
-  const int count = 1 + (int)(((uint64_t)next() * (uint32_t)rows) >> 32);
+  const int count = std::min(cutoff, 1 + (int)(((uint64_t)next() * (uint32_t)rows) >> 32));
   std::vector<int> order(rows);
   for (int r = 0; r < rows; ++r) order[r] = r;
   for (int at = 0; at < count; ++at) {

@@ -300,11 +300,16 @@ inline void crosslinkChains(const Json* crosslinks, Job& job) {
 }
 
 // bioemu2JobFromAf3Json
-inline Job jobFromAf3Json(const Json& json) {
+inline Job jobFromAf3Json(const Json& json, bool a3mGiven = false, bool pairedA3mGiven = false) {
   Job job;
   auto text = [](const Json* v) { return Json::absent(v) ? std::string() : v->s; };
   const Json* sequences = json.get("sequences");
   if (sequences == nullptr || !sequences->isArray()) throw std::runtime_error("BioEmu2: the job has no sequences");
+  // (paths to other files, and constraints, are refused by name rather than folded without)
+  if (!text(json.get("userCCDPath")).empty()) throw std::runtime_error("BioEmu2: userCCDPath is not read - inline it as userCCD");
+  if (const Json* list = json.get("constraints"); !Json::absent(list) && !list->a.empty())
+    throw std::runtime_error("BioEmu2: a job's constraints are not read - remove them and give the contacts with --contacts");
+  std::set<std::string> proteins; bool pairedPath = false;
   for (auto& entry : sequences->a) {
     const std::string& kind = entry.o.at(0).first;
     const Json& e = entry.o.at(0).second;
@@ -319,15 +324,21 @@ inline Job jobFromAf3Json(const Json& json) {
       if (kind == "protein" || kind == "rna" || kind == "dna") {
         c.sequence = text(e.get("sequence"));
         if (kind == "protein") {
+          if (!a3mGiven && !text(e.get("unpairedMsaPath")).empty())
+            throw std::runtime_error("BioEmu2: unpairedMsaPath is not read - inline the alignment instead, or give it with --a3m");
+          proteins.insert(c.sequence); pairedPath |= !text(e.get("pairedMsaPath")).empty();
           if (!Json::absent(e.get("unpairedMsa"))) { c.hasUnpaired = true; c.unpairedMsa = e.get("unpairedMsa")->s; }
           if (!Json::absent(e.get("pairedMsa"))) { c.hasPaired = true; c.pairedMsa = e.get("pairedMsa")->s; }
         }
         const Json* mods = e.get("modifications");
         if (!Json::absent(mods))
-          for (auto& m : mods->a)
-            c.modifications.push_back(kind == "protein"
-                ? Modification{text(m.get("ptmType")), (int)m.get("ptmPosition")->n}
-                : Modification{text(m.get("modificationType")), (int)m.get("basePosition")->n});
+          for (auto& m : mods->a) {
+            const std::string field = kind == "protein" ? "ptmPosition" : "basePosition";
+            const Json* at = m.get(field);
+            if (at == nullptr || !at->isNumber() || at->n < 1 || at->n > (double)c.sequence.size())
+              throw std::runtime_error("BioEmu2: a modification of chain " + cid + " needs a " + field + ", a number from 1 to " + std::to_string(c.sequence.size()));
+            c.modifications.push_back({text(m.get(kind == "protein" ? "ptmType" : "modificationType")), (int)at->n});
+          }
       } else if (kind == "ligand") {
         const Json* codes = e.get("ccdCodes");
         if (!Json::absent(codes) && codes->isArray()) for (auto& k : codes->a) c.ccdCodes.push_back(k.s);
@@ -338,6 +349,8 @@ inline Job jobFromAf3Json(const Json& json) {
       job.chains.push_back(c);
     }
   }
+  if (pairedPath && !pairedA3mGiven && proteins.size() > 1)     // (only a heteromer has paired rows)
+    throw std::runtime_error("BioEmu2: pairedMsaPath is not read - inline the alignments instead, or give them with --a3m and --paired-a3m");
   const Json* bonds = json.get("bondedAtomPairs");
   if (!Json::absent(bonds))
     for (auto& pair : bonds->a) {
@@ -596,6 +609,7 @@ inline std::vector<Contact> parseContacts(const Json& raw) {
       if (!hasAtom && !hasRes) throw std::runtime_error("res_id must be explicitly set when atom_name is None");
       int resId = Json::absent(t->get("res_id")) ? 1 : (int)t->get("res_id")->n;
       if (resId < 1) throw std::runtime_error("res_id is 1-based");
+      if (Json::absent(t->get("asym_id"))) throw std::runtime_error("a contact token needs an asym_id");
       return ContactToken{t->get("asym_id")->s, resId, hasAtom, hasAtom ? t->get("atom_name")->s : ""};
     };
     double d = Json::absent(c.get("max_distance")) ? 6.0 : c.get("max_distance")->n;

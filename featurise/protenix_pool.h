@@ -59,7 +59,7 @@ inline PxMsa pxDedup(const PxMsa& m) {
 // Protenix's codes (STD_RESIDUES_WITH_GAP: 20 amino acids, UNK 20, RNA A G C U N 21-25, DNA 26-30, gap 31)
 inline int pxCode(char c, const std::string& kind) {
   if (c == '-') return 31;
-  if (kind == "rna") { switch (c) { case 'A': return 21; case 'G': return 22; case 'C': return 23; case 'U': return 24; case 'N': return 25; } return -1; }
+  if (kind == "rna") { switch (c) { case 'A': return 21; case 'G': return 22; case 'C': return 23; case 'U': return 24; } return c >= 'A' && c <= 'Z' ? 25 : -1; }
   if (kind == "dna") { switch (c) { case 'A': return 26; case 'G': return 27; case 'C': return 28; case 'T': return 29; case 'N': return 30; } return -1; }
   static const std::string AA = "ARNDCQEGHILKMFPSTWYV";
   switch (c) { case 'B': return 3; case 'Z': return 6; case 'U': return 4; case 'J': case 'O': case 'X': return 20; }

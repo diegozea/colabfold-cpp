@@ -2,7 +2,7 @@
 // own batch), and its residue_is_paired a cell. The port read AlphaFold 3's pool with its own profile rule and left the
 // is_paired column zero but for the query - so every species-paired row of a heteromer read 0.
 //
-//   one a3m per protein ENTITY (its paired rows, then its unpaired rows without the query): parse_a3m keeps the first
+//   one a3m per protein or RNA ENTITY (its paired rows, then its unpaired rows without the query): parse_a3m keeps the first
 //     10,000, no deduplication. Paired row r is keyed 900000+r - ColabFold's MMseqs2 pairing, row r one organism in
 //     every chain - and an unpaired row pairs nothing: a header's `TaxID=N` is not read (every model here takes
 //     ColabFold's pairs as given, 2026-12-05)
@@ -26,6 +26,7 @@
 #include "featurise.h"
 #include "chai_pool.h"
 #include "jsmath.h"
+#include "msa.h"
 
 namespace lf {
 
@@ -39,14 +40,16 @@ struct Rf3Msa {
 };
 
 // one entity's a3m rows, parsed (AF3's a3m parser: capitals and '-' columns, the lower-case before a column its count)
-inline Rf3Msa rf3EntityMsa(const std::string& paired, const std::string& unpaired, const std::string& sequence) {
+inline Rf3Msa rf3EntityMsa(const std::string& paired, const std::string& unpaired, const std::string& sequence, bool rna) {
   auto P = chaiFasta(paired), U = chaiFasta(unpaired);
   std::vector<std::pair<std::string, std::string>> rows;       // (sequence, TaxID)
   auto strip = [](const std::string& s) {
     size_t a = s.find_first_not_of(" \t\r"), z = s.find_last_not_of(" \t\r");
     return a == std::string::npos ? std::string() : s.substr(a, z - a + 1);
   };
-  for (size_t r = 0; r < P.size(); ++r) rows.push_back({strip(P[r].second), r ? std::to_string(900000 + (long)r) : std::string()});
+  for (size_t r = 0; r < P.size(); ++r)      // (a row with no aligned residue is ColabFold's placeholder for an organism this chain lacks)
+    if (std::any_of(P[r].second.begin(), P[r].second.end(), [](char ch) { return ch >= 'A' && ch <= 'Z'; }))
+      rows.push_back({strip(P[r].second), r ? std::to_string(900000 + (long)r) : std::string()});
   for (size_t r = rows.empty() ? 0 : 1; r < U.size(); ++r) rows.push_back({strip(U[r].second), std::string()});
   std::vector<std::pair<std::string, std::string>> kept;
   for (auto& r : rows) if (!r.first.empty()) kept.push_back(r);
@@ -55,6 +58,10 @@ inline Rf3Msa rf3EntityMsa(const std::string& paired, const std::string& unpaire
   Rf3Msa m;
   std::vector<ChaiRow> parsed;
   for (auto& r : kept) { parsed.push_back(chaiTokenise(r.first)); m.width = std::max(m.width, (int)parsed.back().tokens.size()); }
+  for (size_t r = 0; rna && r < kept.size(); ++r) {             // (an RNA chain's letters; T reads U, as in atomworks)
+    parsed[r].tokens.clear();
+    for (char ch : kept[r].first) if (int code = nucleicMsaCode("rna", ch == 'T' ? 'U' : ch); code >= 0) parsed[r].tokens.push_back(code);
+  }
   m.rows = (int)kept.size();
   m.msa.assign((size_t)m.rows * m.width, MSA_GAP); m.ins.assign((size_t)m.rows * m.width, 0);
   m.padded.assign((size_t)m.rows * m.width, 0); m.anyPaired.assign(m.rows, 0);
@@ -166,7 +173,7 @@ inline std::vector<Rf3Msa> rf3JoinByTaxId(const std::vector<Rf3Msa>& msas) {
 }
 
 // replaces the batch's MSA with RoseTTAFold3's (b.msaPaired, packed with the rows); `paired`/`unpaired` one per fold
-// chain. False, the batch untouched, when no protein chain has an alignment
+// chain. False, the batch untouched, when no protein or RNA chain has an alignment
 inline bool applyRf3Msa(Batch& b, const std::vector<std::string>& sequences, const std::vector<std::string>& kinds,
                         const std::vector<std::string>& paired, const std::vector<std::string>& unpaired) {
   const int T = b.tokens;
@@ -174,12 +181,13 @@ inline bool applyRf3Msa(Batch& b, const std::vector<std::string>& sequences, con
   std::vector<Rf3Msa> entities;
   std::map<int, int> chainEntity;                     // fold chain -> entity
   for (size_t c = 0; c < sequences.size(); ++c) {
-    if ((c < kinds.size() ? kinds[c] : "protein") != "protein") continue;
+    const std::string kind = c < kinds.size() ? kinds[c] : "protein";
+    if (kind != "protein" && kind != "rna") continue;
     const std::string pp = c < paired.size() ? paired[c] : "", up = c < unpaired.size() ? unpaired[c] : "";
     if (chaiFasta(pp).size() < 2 && chaiFasta(up).size() < 2) continue;
     auto key = std::make_tuple(sequences[c], pp, up);
     auto it = std::find(keys.begin(), keys.end(), key);
-    if (it == keys.end()) { keys.push_back(key); entities.push_back(rf3EntityMsa(pp, up, sequences[c])); it = keys.end() - 1; }
+    if (it == keys.end()) { keys.push_back(key); entities.push_back(rf3EntityMsa(pp, up, sequences[c], kind == "rna")); it = keys.end() - 1; }
     chainEntity[(int)c] = (int)(it - keys.begin());
   }
   if (entities.empty()) return false;

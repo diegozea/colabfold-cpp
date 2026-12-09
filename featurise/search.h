@@ -415,13 +415,16 @@ inline Merged mergeSearchedChains(const std::vector<std::string>& sequences, con
 
 struct ComplexSearched { Merged merged; Hits hits; std::vector<std::string> chainA3ms; };
 // generateMmseqs2ComplexMsa: each distinct chain searched once, paired when the model reads pairs
+// (a sequence in noMsa keeps its own row alone, and is sent only where template hits are wanted)
 inline ComplexSearched searchComplex(const std::vector<std::string>& values, const std::string& model,
-                                     const std::function<void(const std::string&)>& say) {
+                                     const std::function<void(const std::string&)>& say,
+                                     const std::set<std::string>& noMsa = {}, bool wantHits = false) {
   if (values.size() < 2) throw std::runtime_error("a complex MSA requires at least two chain sequences");
   std::vector<std::string> sequences, unique;
   for (auto& v : values) sequences.push_back(normalizedSequence(v));
-  for (auto& s : sequences) if (std::find(unique.begin(), unique.end(), s) == unique.end()) unique.push_back(s);
+  for (auto& s : sequences) if (!noMsa.count(s) && std::find(unique.begin(), unique.end(), s) == unique.end()) unique.push_back(s);
   std::map<std::string, Searched> bySequence;
+  for (auto& s : noMsa) bySequence[s] = {">101\n" + s + "\n", wantHits ? searchOne(s, say).hits : Hits{}};
   for (size_t i = 0; i < unique.size(); ++i)
     bySequence[unique[i]] = searchOne(unique[i], [&](const std::string& m) { say("chain search " + std::to_string(i + 1) + " of " + std::to_string(unique.size()) + ": " + m); });
   ComplexSearched out;
@@ -430,6 +433,7 @@ inline ComplexSearched searchComplex(const std::vector<std::string>& values, con
   if (model != "monomer" && unique.size() > 1) {
     auto list = searchPaired(unique, [&](const std::string& m) { say("paired search: " + m); });
     for (size_t i = 0; i < unique.size(); ++i) paired[unique[i]] = list[i];
+    for (auto& s : noMsa) paired[s] = bySequence[s].a3m;
   }
   out.merged = mergeSearchedChains(sequences, out.chainA3ms, paired, model);
   for (size_t i = 0; i < sequences.size(); ++i) {

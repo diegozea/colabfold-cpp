@@ -50,7 +50,7 @@ INPUT
   --kinds=protein,dna,rna  each chain's kind, in order (protein when absent)
   --ligands=GOL,ATP        ligands by CCD code
   --smiles='CCO|c1ccccc1'  ligands by SMILES, '|'-separated (the conformer is built here)
-  --modify=SEP@3[@<chain>] modified residues or bases: CODE@position (1-based), comma-separated
+  --modify=SEP@3[@<chain>] modified residues or bases: CODE@position (1-based)[@chain (0-based)], comma-separated
   --ccd=<components.cif>   read every CCD component from this local dictionary (wwPDB's components.cif, or .gz)
                            instead of fetching each from the RCSB; `fetch-weights ccd` downloads one into the weights
                            directory, which is then read by default
@@ -63,7 +63,7 @@ ALIGNMENT (none by default: single sequence)
                            https://api.colabfold.com - your own, for one
   --a3m=<a.a3m>[,<b.a3m>]  one alignment per protein chain
   --paired-a3m=<...>       a complex's paired rows
-  --max-msa=1024           the rows a trunk pass reads, drawn afresh each pass (at most 1024: AlphaFold 3's num_msa)
+  --max-msa=1024           the rows a trunk pass reads, drawn afresh each pass (some models read more: af3/README.md)
 
 TEMPLATES (up to four slots)
   --template=<file>:<chain>[@<query chain>]
@@ -72,7 +72,7 @@ TEMPLATES (up to four slots)
                            template into one slot as AlphaFold 3 does (chains masked from each other), ','
                            separates slots:
                            --template=1brs.pdb:A@0+1brs.pdb:D@1
-                           --template=a.pdb:A@0&b.pdb:A@1
+                           --template='a.pdb:A@0&b.pdb:A@1'
   --no-span-chains         a '+'-joined slot's chains masked from each other, as '&' packs them (it speaks across
                            them by default: one structure's interface)
   --search-templates       each protein chain's best four hits from the MMseqs2 search
@@ -83,7 +83,7 @@ FOLD
   --out=<path>             fold.pdb by default; a .cif name writes mmCIF
   --samples=N              diffusion samples per seed, ranked by AlphaFold 3's ranking score (1)
   --seed=N | --seeds=a,b   the job's modelSeeds, else 42
-  --recycles=N             trunk recycles, N+1 passes (3)
+  --recycles=N             trunk recycles, N+1 passes - N for Chai-1 (3)
   --recycle-tolerance=<A>  stop recycling once the prediction moves less than this
   --steps=N                diffusion steps (200)
   --update=euler --schedule=karras
@@ -123,7 +123,8 @@ OUTPUT (for --out=fold.pdb)
 
 GPUS AND MEMORY
   --gpus=N|all             one fold across several GPUs (one process a GPU, the pair split between them) - one job
-                           at a time: not with --serve, --frames, --save-* or --recycle-tolerance, nor chai1 or opendde
+                           at a time: not with --batch, --serve, --frames, --save-* or --recycle-tolerance, nor chai1
+                           or opendde
   --memory=<GB>            hold the fold to this much device memory (the big-input paths take over sooner)
 
 DIAGNOSTICS
@@ -176,7 +177,7 @@ ALIGNMENT (none by default: single sequence)
   --paired-a3m=<...>       a complex's paired rows
   --max-msa=512            cluster centres
   --max-extra=1024         extra rows
-  --seed=N                 seeds which rows are sampled (0)
+  --seed=N                 seeds which rows are sampled (the first of the job's modelSeeds, else 0)
 
 TEMPLATES (one slot)
   --template=<file>:<chain>[@<query chain>][+...]
@@ -243,7 +244,7 @@ INPUT
   --kinds=protein,dna,rna  each chain's kind, in order (protein when absent)
   --ligands=GOL,ATP        ligands by CCD code
   --smiles='CCO|c1ccccc1'  ligands by SMILES, '|'-separated
-  --modify=SEP@3[@<chain>] modified residues: CODE@position (1-based), comma-separated
+  --modify=SEP@3[@<chain>] modified residues: CODE@position (1-based)[@chain (0-based)], comma-separated
   --a3m=<a.a3m>[,<b.a3m>]  the released ef2-fast, ef2, ef2.1-fast and ef2.1 only; the fast 600M/300M read no alignment
   --ccd=<components.cif>   read CCD components from this local dictionary instead of the RCSB (as af3 does)
   --ccd-dir=<dir>          where components fetched from the RCSB are cached (default ~/.cache/localfold/ccd)
@@ -278,7 +279,7 @@ MANY FOLDS
                              fold_s2.cif --job=calmodulin.json --seed=2
 
 GPUS AND DIAGNOSTICS
-  --gpus=N|all             the trunk across several GPUs (one process a GPU) - not with --frames
+  --gpus=N|all             the trunk across several GPUs (one process a GPU) - not with --batch or --frames
   --mem                    device memory in use at each phase, and the largest scratch buffers
   --profile                the trunk's busiest kernels, and the start-up's times (needs CUPTI)
 
@@ -317,7 +318,7 @@ INPUT
   (no templates and no search: bring an alignment with --a3m or in the job)
 
 MODE
-  --mode=structure         one most-likely structure a sample (default)
+  --mode=structure         one most-likely structure a sample (default, except with --propagate-from)
   --mode=equilibrium       samples of the equilibrium ensemble
   --contacts=<file.json>   contact restraints (BioEmu2's Contact list; see bioemu2/README.md)
   --propagate-from=<pdb|cif> [--lag-ns=<ns>] [--propagation-steps=<k>]
@@ -400,6 +401,20 @@ static fetch::ModelWeights weightsFor(const Run& run, const std::string& port) {
   return w;
 }
 
+// an input flag that the featuriser would misread is refused: it reads a flag's first value only, and a switch only when bare
+static void checkInputFlags(const std::vector<std::string>& flags) {
+  std::map<std::string, std::string> seen;
+  for (auto& a : flags) {
+    const std::string n = flagName(a);
+    if (!inputFlags().count(n)) continue;
+    const bool isSwitch = n == "search" || n == "search-templates" || n == "no-span-chains", bare = a == "--" + n;
+    if (isSwitch != bare) throw std::runtime_error("--" + n + (bare ? " takes a value: " + a + "=<...>" : " takes no value"));
+    if (seen.emplace(n, a).first->second != a) throw std::runtime_error("--" + n + " is given twice, and only the first would be read (see --help)");
+    if ((n == "max-msa" || n == "max-extra") && !jsIsInteger(jsNumberOf(a.substr(n.size() + 3))))
+      throw std::runtime_error(a + ": want one whole number of rows");
+  }
+}
+
 // ---- AlphaFold 3: a fold, a batch of them in one process, or a resident server and the folds handed to it
 
 // a --batch line as a shell splits it: words, with '...' and "..." each one word
@@ -461,6 +476,7 @@ static int af3Client(Run& run) {
   Run probe = run; probe.model = model;
   for (auto& f : ccdFlag(probe)) extra.push_back(f);
   featuriseAf3Into(withAll(without(run.list, {"server"}), extra)(in), in);
+  keepSearched(in, run.out);
   // the job: its input, then a flag a line (--out, --frames and --motif absolute: the server runs elsewhere)
   std::string flags = in + "\n";
   bool out = false;
@@ -495,6 +511,7 @@ static int af3Client(Run& run) {
 // first warm - each line featurised on a thread while the ones before it fold (the fold waits for each in turn, and
 // stops at one whose featurisation failed)
 static std::vector<std::string> BATCH_DIRS;
+static const std::set<std::string>& readsInput(const std::string& port);
 static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const std::vector<std::string>& extra,
                     int (*fold)(int, char**), const char* argv0) {
   std::ifstream file(run.args.option("batch"));
@@ -507,8 +524,14 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
     outputFolder(absolute(w[0]));
     outs.push_back(w[0]);
     w.erase(w.begin());
-    // (the command's own input flags apply to every line, after the line's own)
-    for (auto& f : run.list) if (inputFlags().count(flagName(f))) w.push_back(f);
+    w.erase(std::find_if(w.begin(), w.end(), [](const std::string& f) { return f[0] == '#'; }), w.end());   // (a comment)
+    for (auto& f : w)
+      if (!readsInput("af3").count(flagName(f)))
+        throw std::runtime_error("--batch (" + outs.back() + "): " + f + " is not a flag a line takes (only its input's: the "
+                                 "fold's own, such as --seed and --samples, go on the command)");
+    checkInputFlags(w);
+    // (the command's own input flags apply to every line, after the line's own; and its seed, for the conformers' draw)
+    for (auto& f : run.list) if (inputFlags().count(flagName(f)) || flagName(f) == "seed") w.push_back(f);
     lines.push_back(w);
   }
   if (lines.empty()) throw std::runtime_error("no folds in " + run.args.option("batch"));
@@ -518,10 +541,11 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
     if (!FEATURISED) return;
     for (auto& d : BATCH_DIRS) if (system(("rm -rf " + search::shellQuote(d.substr(0, d.rfind('/')))).c_str())) {}
   });
-  std::thread([lines, extra] {
+  std::thread([lines, outs, extra] {
     for (size_t k = 0; k < lines.size(); ++k) {
       try {
         featuriseAf3Into(withAll(lines[k], extra)(BATCH_DIRS[k]), BATCH_DIRS[k]);
+        keepSearched(BATCH_DIRS[k], outs[k]);
       } catch (const std::exception& e) {
         fprintf(stderr, "Error (line %zu): %s\n", k + 1, e.what()); fflush(stderr);
         try { fetch::makeDirs(BATCH_DIRS[k]); writeText(BATCH_DIRS[k] + "/model.failed", std::string(e.what()) + "\n"); } catch (...) {}
@@ -624,11 +648,15 @@ static int ef2Batch(Run& run, const std::vector<std::string>& serverArgs, const 
     outputFolder(l.out);
     for (size_t i = 1; i < w.size(); ++i) {
       const std::string n = flagName(w[i]);
+      const bool noAlignment = run.model == "ef2-fast-600m" || run.model == "ef2-fast-300m";
+      if (inputFlags().count(n) && (!readsInput("ef2").count(n) || (n == "a3m" && noAlignment)))
+        throw std::runtime_error("--batch line " + std::to_string(number) + ": " + run.model + " takes no --" + n);
       if (inputFlags().count(n)) l.input.push_back(w[i]);
       else if (EF2_JOB_FLAGS.count(n)) l.job.push_back(w[i]);
       else throw std::runtime_error("--batch line " + std::to_string(number) + ": " + w[i] + " is not a flag a line takes "
                                     "(its input's, and --seed, --steps, --passes, --update, --schedule, --no-churn)");
     }
+    checkInputFlags(l.input);
     for (auto& f : commandInput) l.input.push_back(f);
     lines.push_back(l);
   }
@@ -763,10 +791,13 @@ int main(const char* port, int argc, char** argv, int (*fold)(int, char**)) {
     for (int i = 1; i < argc; ++i)
       if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { usage(name, cmd, true); return 0; }
     Run run(argc, argv, name == "af3" ? "af3" : name == "af2" ? "model_1_ptm" : name == "bioemu2" ? "bioemu2" : "ef2-fast-600m");
+    checkInputFlags(run.list);
     for (auto& a : run.list) {
       std::string n = flagName(a);
       if (inputFlags().count(n) && !readsInput(name).count(n)) throw std::runtime_error(name + " takes no --" + n);
     }
+    // (the ranks share one input directory - tempDir - and all but rank 0 leave after the first fold)
+    if (mgRank() >= 0 && !run.args.option("batch").empty()) throw std::runtime_error("several GPUs fold one job at a time: no --batch");
     if (name == "af3") return af3(run, fold, argv[0]);
     if (name == "af2") return af2(run, fold, argv[0]);
     if (name == "bioemu2") return bioemu2(run, fold, argv[0]);
