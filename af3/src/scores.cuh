@@ -311,10 +311,8 @@ inline std::vector<float> writtenCoordinates(const std::vector<float>& x) {
     auto bonded = [&](const std::array<double, 3>& p, double lo, double hi) { return dist(p, a) >= lo && dist(p, a) <= hi; };
     const bool valid = bonded(oxt, 1.0, 1.7) && dist(oxt, o) >= 1.8;
     const bool amino = c.protein || c.residues.back().aa != 'X';   // (a free amino acid is a protein chain to OpenDDE)
-    // (a free amino acid can lose either oxygen, and then keeps the nearer one, as in Mol-1)
-    const bool oxtOnly = invalidOnly && !(amino && !c.protein && std::max(dist(o, a), dist(oxt, a)) > 2.0);
-    if (oxtOnly && (valid || !amino || !bonded(ca, 1.3, 1.7) || !bonded(o, 1.0, 1.5))) continue;
-    const auto b = oxtOnly || dist(o, a) <= dist(oxt, a) ? o : oxt;
+    if (invalidOnly && (valid || !amino || !bonded(ca, 1.3, 1.7) || !bonded(o, 1.0, 1.5))) continue;
+    const auto b = invalidOnly || dist(o, a) <= dist(oxt, a) ? o : oxt;
     const double len = std::max(dist(ca, a), 1e-8);
     std::array<double, 3> u, v; double vu = 0;
     for (int k = 0; k < 3; ++k) { u[k] = (ca[k] - a[k]) / len; v[k] = b[k] - a[k]; vu += v[k] * u[k]; }
