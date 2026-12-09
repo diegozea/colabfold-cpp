@@ -712,6 +712,13 @@ inline std::vector<Centre> chiralCentres(const Graph& g) {
     std::vector<int> order;
     if (!writtenNeighbourOrder(g, lists, index, order)) continue;
     int hydrogens = atom.hasHydrogens ? atom.hydrogens : 0;
+    // a sulfoxide, sulfonium or phosphine: the lone pair is the fourth neighbour
+    if (order.size() == 3 && hydrogens == 0 && (atom.symbol == "S" || atom.symbol == "SE" || atom.symbol == "P" || atom.symbol == "AS")) {
+      order.push_back(-1);
+      int closures = 0, multiple = 0;
+      for (auto& s : lists[index]) { closures += g.bonds[s.bond].ring; multiple += s.order > 1; }
+      if (closures == 1 && multiple == 0) std::swap(order[0], order[1]);   // (RDKit's chiralAtomNeedsTagInversion)
+    }
     if (order.size() != 4 || hydrogens > 1) continue;
     Centre c;
     c.atom = index;
