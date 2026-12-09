@@ -604,6 +604,7 @@ inline Af3Export exportAf3(const Args& args) {
   ComponentSource components(args);
   Alignment alignment;
   bool jobAlignment = false;
+  bool trainingHits = false;                              // a training entry's UniProt hits: paired by species at any depths
   std::vector<std::string> chainUnpaired, chainPaired;   // a job's own alignments, one a polymer chain (chai-1's route)
   std::vector<std::string> msaColumnKinds;
   if (haveJob) {
@@ -674,8 +675,9 @@ inline Af3Export exportAf3(const Args& args) {
         std::vector<std::vector<int>> picked;
         if (pairA3msBySpecies(filled, anyLetter, pairable, bySpecies, &picked)) {
           alignment.paired = bySpecies;
+          trainingHits = !slots.empty();   // (--template-slots: a training entry)
           // (af3 and openbind0 read that block; the other families' pools read each chain's own rows)
-          if (familyBase(familyName) != "alphafold3" && D.mainMsaCap <= 0 && rowAlignBySpecies(picked, D.protenixUnpairedMsa, chainPaired, chainUnpaired))
+          if (familyBase(familyName) != "alphafold3" && D.mainMsaCap <= 0 && rowAlignBySpecies(picked, D.protenixUnpairedMsa, trainingHits, chainPaired, chainUnpaired))
             out.said.push_back("job: the pairedMsa hits were not row-aligned; " + std::to_string(picked.size() - 1) + " rows paired by species");
         }
       }
@@ -858,7 +860,7 @@ inline Af3Export exportAf3(const Args& args) {
     // must then be the same depth (sample_processing/msa.py create_paired_from_precomputed raises, and the inference
     // dataset marks the sample invalid and folds nothing). CASP17's 9yw4 job carries per-chain files of 5,344 / 6,443 /
     // 1 / 9,944 / 4,272 rows: where this port padded them into one block and folded, OpenFold3 refuses - so does this.
-    if (D.mainMsaCap > 0 && proteinSeqs.size() > 1 && !chainPaired.empty()) {
+    if (D.mainMsaCap > 0 && proteinSeqs.size() > 1 && !chainPaired.empty() && !trainingHits) {
       std::map<std::string, int> depthOf;   // (a representative: its sequence; a homomer's copies share one file)
       for (size_t i = 0; i < chainPaired.size() && i < request.chains.size(); ++i) {
         if (request.chainKinds[i] != "protein" || trimWs(chainPaired[i]).empty()) continue;
