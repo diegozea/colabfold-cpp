@@ -108,7 +108,7 @@ inline std::string chaiChainHeader(const std::string& header, int chain) {
   return header;
 }
 
-struct ChaiChain { std::string sequence, kind; std::vector<std::pair<int, std::string>> modifications; };
+struct ChaiChain { std::string sequence, kind; };
 
 // false, the batch untouched, where no chain has a row but its own query. `tables` holds each chain's chai-lab
 // table (chai_pool.h: chaiA3mTable or chaiServerTable over its own alignment), empty for a chain with none; the
@@ -136,15 +136,9 @@ inline bool applyChaiMsa(Batch& b, const std::vector<ChaiChain>& chains,
       std::vector<int> query = chaiTokenise(chains[c].sequence).tokens;
       for (auto& r : rows) if (r.tokens != query) { homologs[c] = 1; any = true; break; }
     } else {
-      // chai's single-sequence context: the sequence string (a modification written "(CCD)") through the PROTEIN
+      // chai's single-sequence context: the sequence string (one letter a residue, modified or not) through the PROTEIN
       // a3m tokeniser - a DNA A/C/G/T reads ALA/CYS/GLY/THR - as the query row, the query's database
-      std::string text;
-      for (size_t i = 0; i < chains[c].sequence.size(); ++i) {
-        const std::string* code = nullptr;
-        for (auto& md : chains[c].modifications) if (md.first == (int)i + 1) code = &md.second;
-        text += code ? "(" + *code + ")" : std::string(1, chains[c].sequence[i]);
-      }
-      rows.push_back(chaiTokenise(text));
+      rows.push_back(chaiTokenise(chains[c].sequence));
       parsed.push_back({"", "query", ""});
     }
     m.depth = (int)rows.size();

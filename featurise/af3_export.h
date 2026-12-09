@@ -998,8 +998,7 @@ inline Af3Export exportAf3(const Args& args) {
       auto seqs = splitOn(sequence, ':');
       std::vector<int> lengths, ids;
       for (size_t c = 0; c < seqs.size(); ++c) {
-        ChaiChain one{seqs[c], c < o.chainKinds.size() ? o.chainKinds[c] : "protein", {}};
-        for (auto& m : o.modifications) if (m.chain == (int)c) one.modifications.push_back({m.position, m.component.code});
+        ChaiChain one{seqs[c], c < o.chainKinds.size() ? o.chainKinds[c] : "protein"};
         chains.push_back(one);
         if (o.msaCoversNucleic || one.kind == "protein") { lengths.push_back((int)one.sequence.size()); ids.push_back((int)c + 1); }
       }
