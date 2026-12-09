@@ -2042,7 +2042,8 @@ int run(int argc, char** argv) {
     if (!Json::absent(spec.get("contig"))) contig = spec.get("contig")->s;
     if (!Json::absent(spec.get("nsteps"))) nsteps = (int)spec.get("nsteps")->n;
     for (const char* k : {"recycleSchedule", "recycle_schedule"}) {
-      if (!Json::absent(spec.get(k))) recycleSchedule = spec.get(k)->s;
+      const Json* v = spec.get(k);
+      if (!Json::absent(v)) recycleSchedule = v->isNumber() ? rfd4p::yaml::keyText(*v) : v->s;
     }
     // `input` is a path or a list of them, and a relative one is the SPEC's (upstream's
     // `_resolve_input_path`), not the working directory's.
@@ -2098,7 +2099,9 @@ int run(int argc, char** argv) {
       }
     }
     // The job's `metrics_tags` (upstream's), which decide the design metrics `--metrics=` computes.
-    if (const Json* mt = spec.get("metrics_tags"); mt && !Json::absent(mt)) {
+    for (const char* k : {"metricsTags", "metrics_tags"}) {
+      const Json* mt = spec.get(k);
+      if (Json::absent(mt)) continue;
       if (!mt->isArray()) { fprintf(stderr, "metrics_tags must be a list\n"); return 1; }
       for (const Json& v : mt->a) {
         if (!v.isString()) { fprintf(stderr, "metrics_tags must be a list of strings\n"); return 1; }
