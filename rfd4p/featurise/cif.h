@@ -621,6 +621,13 @@ inline Annotations readAnnotations(const AtomSite& a, const Block& block,
       out.strings["condition_basepair-partners_1_atom"] = partners;
     }
   }
+  // Upstream's read aliases (conditions.py), which its first release's binder inputs are written in.
+  for (const string what : {"hotspot_1_atom", "pistack_1_atom", "hydrophobic_1_atom"}) {
+    const auto it = cols.find("mask_" + what);
+    if (it == cols.end() || out.ints.count("condition_" + what)) continue;
+    vector<int>& flags = out.ints["condition_" + what];
+    for (const size_t row : selected) flags.push_back(row < it->second.size() && safeBool(it->second[row]));
+  }
   // The legacy masks, which REPLACE the condition columns they shadow.
   if (out.ints.count("mask_index_1_residue")) {
     out.ints["condition_index_1_residue"] = out.ints["mask_index_1_residue"];
