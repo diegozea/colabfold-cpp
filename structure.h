@@ -92,7 +92,8 @@ inline std::vector<ScoreChain> scoreChains(const std::vector<ScoreAtom>& atoms) 
 // The structure as mmCIF (AlphaFold 3's own output format), for --out=*.cif: the PDB's records as
 // an _atom_site table, the supplied per-atom pLDDT in B_iso_or_equiv (omitted
 // when no confidence head supplied it). Each chain its own entity; a polymer
-// residue carries label_seq_id, a ligand '.'. Returns the slots in record order, as writePdb does.
+// residue carries label_seq_id - its position in its chain, 1..N, as mmCIF and AF3's own writer
+// number it - and its authored number as auth_seq_id; a ligand '.'. Returns the slots in record order, as writePdb does.
 inline std::vector<size_t> writeCif(const std::string& path, const std::vector<float>& x, const float* bfactors,
                                     const std::vector<ScoreAtom>& atoms,
                                     const std::vector<std::pair<size_t, size_t>>& links = {}) {
@@ -138,11 +139,42 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
     if (!chain.polymer) continue;
     for (auto& r : chain.residues) {
       const ScoreAtom& a = atoms[r.atoms[0]];
-      fprintf(f, "%zu %d %s n\n", e + 1, a.seq, a.comp.c_str());
+      fprintf(f, "%zu %zu %s n\n", e + 1, (size_t)(&r - chain.residues.data()) + 1, a.comp.c_str());
     }
   }
   fprintf(f, "#\nloop_\n_struct_asym.id\n_struct_asym.entity_id\n");
   for (size_t c = 0; c < chains.size(); ++c) fprintf(f, "%s %d\n", chains[c].id.c_str(), entityOf[c]);
+  // each residue's label number beside its authored one (AF3's writer: structure_tables.py), which a reader needs
+  // to place an atom whose auth_seq_id is not its label_seq_id
+  auto insCode = [](char c) { return c == ' ' ? std::string(".") : std::string(1, c); };
+  if (hasPolymer) {
+    fprintf(f, "#\nloop_\n_pdbx_poly_seq_scheme.asym_id\n_pdbx_poly_seq_scheme.entity_id\n_pdbx_poly_seq_scheme.seq_id\n"
+               "_pdbx_poly_seq_scheme.mon_id\n_pdbx_poly_seq_scheme.pdb_seq_num\n_pdbx_poly_seq_scheme.auth_seq_num\n"
+               "_pdbx_poly_seq_scheme.pdb_strand_id\n_pdbx_poly_seq_scheme.pdb_ins_code\n_pdbx_poly_seq_scheme.hetero\n");
+    for (size_t c = 0; c < chains.size(); ++c) {
+      if (!chains[c].polymer) continue;
+      for (size_t k = 0; k < chains[c].residues.size(); ++k) {
+        const ScoreAtom& a = atoms[chains[c].residues[k].atoms[0]];
+        fprintf(f, "%s %d %zu %s %d %d %s %s n\n", chains[c].id.c_str(), entityOf[c], k + 1, a.comp.c_str(), a.seq, a.seq,
+                chains[c].id.c_str(), insCode(a.icode).c_str());
+      }
+    }
+  }
+  bool hasLigand = false;
+  for (const auto& chain : chains) hasLigand |= !chain.polymer;
+  if (hasLigand) {
+    fprintf(f, "#\nloop_\n_pdbx_nonpoly_scheme.asym_id\n_pdbx_nonpoly_scheme.entity_id\n_pdbx_nonpoly_scheme.mon_id\n"
+               "_pdbx_nonpoly_scheme.pdb_seq_num\n_pdbx_nonpoly_scheme.auth_seq_num\n_pdbx_nonpoly_scheme.pdb_strand_id\n"
+               "_pdbx_nonpoly_scheme.pdb_ins_code\n");
+    for (size_t c = 0; c < chains.size(); ++c) {
+      if (chains[c].polymer) continue;
+      for (const auto& r : chains[c].residues) {
+        const ScoreAtom& a = atoms[r.atoms[0]];
+        fprintf(f, "%s %d %s %d %d %s %s\n", chains[c].id.c_str(), entityOf[c], a.comp.c_str(), a.seq, a.seq,
+                chains[c].id.c_str(), insCode(a.icode).c_str());
+      }
+    }
+  }
   fprintf(f, "#\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n_atom_site.label_atom_id\n"
              "_atom_site.label_alt_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n_atom_site.label_entity_id\n"
              "_atom_site.label_seq_id\n_atom_site.pdbx_PDB_ins_code\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n"
@@ -150,6 +182,10 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
   if (bfactors) fprintf(f, "_atom_site.B_iso_or_equiv\n");
   fprintf(f, "_atom_site.auth_seq_id\n_atom_site.auth_asym_id\n_atom_site.pdbx_PDB_model_num\n");
   size_t serial = 1;
+  std::vector<std::string> labelSeq(atoms.size(), ".");   // each atom's label_seq_id, for _struct_conn too
+  for (size_t c = 0; c < chains.size(); ++c)
+    for (size_t k = 0; k < chains[c].residues.size(); ++k)
+      for (size_t i : chains[c].residues[k].atoms) if (chains[c].polymer) labelSeq[i] = std::to_string(k + 1);
   for (size_t c = 0; c < chains.size(); ++c)
     for (auto& r : chains[c].residues)
       for (size_t i : r.atoms) {
@@ -157,7 +193,7 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
         order.push_back(a.slot);
         std::string el = a.element.empty() ? a.name.substr(0, 1) : a.element;
         std::string atomId = a.name.find('\'') != std::string::npos ? "\"" + a.name + "\"" : a.name;
-        std::string seq = chains[c].polymer ? std::to_string(a.seq) : ".";
+        const std::string& seq = labelSeq[i];
         fprintf(f, "%s %zu %s %s . %s %s %d %s %s %.3f %.3f %.3f 1.00", a.het ? "HETATM" : "ATOM", serial++,
                 el.c_str(), atomId.c_str(), a.comp.c_str(), a.chain.c_str(), entityOf[c], seq.c_str(),
                 a.icode == ' ' ? "?" : std::string(1, a.icode).c_str(), x[a.slot * 3], x[a.slot * 3 + 1], x[a.slot * 3 + 2]);
@@ -172,7 +208,7 @@ inline std::vector<size_t> writeCif(const std::string& path, const std::vector<f
       fprintf(f, "%zu covale", k + 1);
       for (size_t i : {links[k].first, links[k].second}) {
         const auto& a = atoms.at(i);
-        fprintf(f, " %s %s %s %d \"%s\"", a.chain.c_str(), a.comp.c_str(), a.molecule == 4 ? "." : std::to_string(a.seq).c_str(), a.seq, a.name.c_str());
+        fprintf(f, " %s %s %s %d \"%s\"", a.chain.c_str(), a.comp.c_str(), labelSeq.at(i).c_str(), a.seq, a.name.c_str());
       }
       fprintf(f, "\n");
     }
