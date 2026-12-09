@@ -1008,7 +1008,8 @@ inline Af3Export exportAf3(const Args& args) {
       for (size_t c = 0; c < seqs.size(); ++c) {
         ChaiChain one{seqs[c], c < o.chainKinds.size() ? o.chainKinds[c] : "protein"};
         chains.push_back(one);
-        if (o.msaCoversNucleic || one.kind == "protein") { lengths.push_back((int)one.sequence.size()); ids.push_back((int)c + 1); }
+        // (a merged header numbers the alignment's chains, not the job's)
+        if (o.msaCoversNucleic || one.kind == "protein") { lengths.push_back((int)one.sequence.size()); ids.push_back((int)lengths.size()); }
       }
       // each chain's own alignment (chai_pool.h): a job's own unpairedMsa, else that chain's rows out of the merged
       // alignment

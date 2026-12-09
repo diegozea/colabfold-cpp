@@ -87,6 +87,8 @@ inline std::string chaiChainHeader(const std::string& header, int chain) {
     for (size_t k = 6; digits && k < bar; ++k) digits = std::isdigit((unsigned char)header[k]) || header[k] == '+';
     if (digits) return header.substr(bar + 1);
   }
+  // (ColabFold joins a paired row's headers with tabs, DUMMY for a chain with no hit; its hits share one database)
+  if (const size_t hit = header.find("\tUniRef"); header.rfind("DUMMY\t", 0) == 0 && hit != std::string::npos) return header.substr(hit + 1);
   size_t colon = header.find(':');
   bool numbered = colon != std::string::npos && colon > 0;
   for (size_t k = 0; numbered && k < colon; ++k) numbered = std::isdigit((unsigned char)header[k]);
