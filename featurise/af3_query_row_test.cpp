@@ -1,0 +1,34 @@
+// c++ -std=c++17 -O2 -ffp-contract=off -pthread featurise/af3_query_row_test.cpp -ldl -o /tmp/af3_query_row_test && /tmp/af3_query_row_test
+// AlphaFold 3's query-only alignment (alphafold3/model/features.py:510-572): a monomer or homomer carries the query
+// twice (its unpaired MSA and its query-only "paired" one, never deduplicated); a heteromer pairs and then drops the
+// unpaired copy, leaving one row. The export decides that (af3_export.h duplicateQueryRow); this holds the option's
+// contract and that AF3's options add no declared polymer-polymer bond (structure_cleaning.py:248-255).
+#include "featurise.h"
+#include <cassert>
+#include <iostream>
+using namespace lf;
+
+float edge(const Batch& b, int i, int j) { return b.bondMatrix.empty() ? 0 : b.bondMatrix[i * b.tokens + j]; }
+
+int main() {
+  FeaturiseOptions single;
+  single.duplicateQueryRow = false;
+  auto one = featuriseProtein("AA", single);
+  assert(one.sequences == 1);
+  single.duplicateQueryRow = true;
+  auto two = featuriseProtein("AA", single);
+  assert(two.sequences == 2 && one.profile == two.profile);
+  single.msa = {{1, 2}};
+  auto live = featuriseProtein("AA", single);
+  single.duplicateQueryRow = false;
+  auto unchanged = featuriseProtein("AA", single);
+  assert(live.msa == unchanged.msa && live.msaMask == unchanged.msaMask && live.deletionMatrix == unchanged.deletionMatrix);
+  for (const auto& atom : {"CA", "SG"})
+    for (bool acrossChains : {false, true}) {
+      FeaturiseOptions link;   // (AF3's dialect: declaredPolymerBonds null)
+      link.bonds = {{{0, 1, true, atom}, {acrossChains ? 1 : 0, acrossChains ? 1 : 2, true, atom}}};
+      auto af3 = featuriseProtein(acrossChains ? "C:C" : "CC", link);
+      assert(edge(af3, 0, 1) == 0 && edge(af3, 1, 0) == 0);
+    }
+  std::cout << "AF3 query-row and polymer-polymer bond controls passed\n";
+}

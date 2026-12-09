@@ -690,17 +690,21 @@ inline Af3Export exportAf3(const Args& args) {
   }
 
   // af3BatchFromA3m: the rows (AF3's whole pool: the trunk draws a pass's own - msa_draw.h), then featuriseProtein with
-  // the dialect's conventions
+  // the dialect's conventions. AF3 pairs only when more than one distinct protein sequence is present - which also
+  // decides its query-only alignment below
+  std::set<std::string> proteinSeqs;
+  { auto seqs = splitOn(sequence, ':');
+    for (size_t c = 0; c < seqs.size(); ++c)
+      if ((c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein") proteinSeqs.insert(seqs[c]);
+  }
   if (alignment.present) {
     // each column's chain: the chains the alignment spans (every polymer chain where the columns name their kinds, the
     // protein chains otherwise) - batch.js; and AF3's pairing rule, more than one unique protein sequence
     std::vector<int> chainOfColumn;
     std::string msaQuery;
-    std::set<std::string> proteinSeqs;
     { auto seqs = splitOn(sequence, ':');
       for (size_t c = 0; c < seqs.size(); ++c) {
         const bool protein = (c < o.chainKinds.size() ? o.chainKinds[c] : "protein") == "protein";
-        if (protein) proteinSeqs.insert(seqs[c]);
         if (!msaColumnKinds.empty() || protein) {
           chainOfColumn.insert(chainOfColumn.end(), seqs[c].size(), (int)c);
           msaQuery += seqs[c];
@@ -764,7 +768,12 @@ inline Af3Export exportAf3(const Args& args) {
   o.atomizedUnknownMsa = D.atomizedUnknownMsa; o.atomizedBackboneBonds = D.atomizedBackboneBonds;
   o.modifiedAsOneToken = D.modifiedAsOneToken;
   o.terminalAtoms = D.dropTerminalAtoms == 1 ? 1 : D.dropTerminalAtoms == 2 ? 2 : 0;
-  o.duplicateQueryRow = D.dedupeSelfMsa == 0; o.queryOnce = D.dedupeSelfMsa == 1;
+  // AlphaFold 3's query-only alignment (alphafold3/model/features.py:510-572): every chain's unpaired MSA is its query,
+  // and so is its "paired" one; a monomer or homomer keeps both (no deduplication without pairing), a heteromer pairs
+  // and deduplicate_unpaired_sequences drops the unpaired copy - one row - and a ligand-only job has its gap row alone
+  const bool af3Family = (D.base.empty() ? D.name : D.base) == "alphafold3";
+  o.duplicateQueryRow = D.dedupeSelfMsa == 0 && (!af3Family || (!sequence.empty() && proteinSeqs.size() <= 1));
+  o.queryOnce = D.dedupeSelfMsa == 1;
   o.nativeNonproteinMsa = D.nativeNonproteinMsa;
   for (auto& k : msaColumnKinds) if (k != "protein") o.msaCoversNucleic = true;
   Batch batch = featuriseProtein(sequence, o);
