@@ -416,9 +416,9 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     if (p.real) {
       const TemplateSlot& slot = slots[p.slot].slot;
       std::vector<int> aatype = slot.aatype;
-      if (D.name == "alphafold3") {
+      if (D.name == "alphafold3" || familyOfTemplates == "intellifold2") {
         // AF3 pads a chain this template does not cover with zeros (empty_template_features, _pad_to), not the gap; an
-        // unaligned residue of a covered chain stays the gap
+        // unaligned residue of a covered chain stays the gap. IntelliFold pads the same way
         std::set<int> coveredChain;
         for (int t = 0; t < tokens; ++t) if (aatype[t] != GAP_AATYPE) coveredChain.insert(batch.asymId[t]);
         for (int t = 0; t < tokens; ++t) if (!coveredChain.count(batch.asymId[t])) aatype[t] = 0;
