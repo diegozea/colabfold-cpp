@@ -358,6 +358,9 @@ inline std::vector<std::array<int, 4>> chiralKeysOf(const std::vector<CompAtom>&
     std::vector<int> bonded = nb[c];
     std::sort(bonded.begin(), bonded.end());
     if (bonded.size() != 3 && bonded.size() != 4) continue;
+    // (not a P or S bonded to two oxygens, R or S in the CCD as ATP's PA and PB are: atomworks get_chiral_centers)
+    if ((atoms[c].element == 15 || atoms[c].element == 16) &&
+        std::count_if(bonded.begin(), bonded.end(), [&](int k) { return atoms[k].element == 8; }) >= 2) continue;
     const int n = (int)bonded.size();
     for (int a = 0; a < n; ++a) for (int b = a + 1; b < n; ++b) for (int d = b + 1; d < n; ++d) {
       int side[3] = {bonded[a], bonded[b], bonded[d]};
