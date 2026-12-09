@@ -815,7 +815,7 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
   } else if (sawEmpty) {
     singleSequence = true;
   }
-  if (singleSequence) out.notes.push_back("the file asks for no alignment, so the MSA dial is set to none");
+  if (singleSequence) out.notes.push_back("the file asks for no alignment on one chain or more");
   if (auto p = entitiesProblem(out.entities)) refuse(*p);
   auto pageLabel = [](int asym) {
     std::string label;

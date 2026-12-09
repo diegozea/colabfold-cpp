@@ -607,6 +607,7 @@ inline Af3Export exportAf3(const Args& args) {
   bool trainingHits = false;                              // a training entry's UniProt hits: paired by species at any depths
   std::vector<std::string> chainUnpaired, chainPaired;   // a job's own alignments, one a polymer chain (chai-1's route)
   std::vector<std::string> msaColumnKinds;
+  std::set<std::string> noMsa;                           // the protein chains the job folds with no alignment
   if (haveJob) {
     if (!sequence.empty()) throw std::runtime_error("--job and --sequence both name the input");
     std::string text = readFile(args.option("job"));
@@ -636,6 +637,8 @@ inline Af3Export exportAf3(const Args& args) {
     request = expandEntities(job.entities);
     if (!job.userCcd.empty()) components.addUserCcd(job.userCcd);
     sequence = request.sequence;
+    for (size_t i = 0; i < request.chains.size(); ++i)
+      if (request.chainKinds[i] == "protein" && job.unpaired[i].present && job.unpaired[i].text.empty()) noMsa.insert(request.chains[i]);
     if (job.hasAlignments) {
       // mergeJobAlignments (shared/input/chains.js)
       if (job.unpaired.size() != request.chains.size() || job.paired.size() != request.chains.size())
@@ -765,6 +768,9 @@ inline Af3Export exportAf3(const Args& args) {
     for (size_t i = 0; i < allChains.size(); ++i)
       if (i < allKinds.size() && allKinds[i] == "protein") { proteins.push_back(allChains[i]); found.proteinAt.push_back((int)i); }
     if (proteins.empty()) throw std::runtime_error("--search: no protein chain to search for");
+    // (where the job marks every chain so, the flag overrides it, as for AlphaFold 2)
+    if (std::all_of(proteins.begin(), proteins.end(), [&](auto& p) { return noMsa.count(p); })) noMsa.clear();
+    const bool wantHits = args.has("search-templates") || !args.option("template-search-chains").empty();
     auto started = std::chrono::steady_clock::now();
     auto say = [&](const std::string& m) { fprintf(stderr, "search: %s\n", m.c_str()); };
     alignment.present = true;
@@ -774,7 +780,7 @@ inline Af3Export exportAf3(const Args& args) {
       found.hits = one.hits;
       out.searchA3m = one.a3m;
     } else {
-      search::ComplexSearched many = search::searchComplex(proteins, "af3", say);
+      search::ComplexSearched many = search::searchComplex(proteins, "af3", say, noMsa, wantHits);
       alignment.blocks = true;
       alignment.hasPaired = many.merged.hasPaired; alignment.paired = many.merged.paired;
       alignment.hasUnpaired = true; alignment.unpaired = many.merged.unpaired;
@@ -973,6 +979,14 @@ inline Af3Export exportAf3(const Args& args) {
       U = split(!alignment.blocks ? alignment.single : alignment.hasUnpairedProfile ? alignment.unpairedProfile
                  : alignment.hasUnpaired ? alignment.unpaired : "", false);
       P = alignment.blocks && alignment.hasPaired ? split(alignment.paired, true) : std::vector<std::string>(seqs.size());
+      // (a chain with no hit at all has only padding in the paired block, which would count in its profile as a row)
+      auto queryOnly = [](const std::string& a3m) { return a3m.find("\n>") == std::string::npos; };
+      std::vector<std::string> pairedHits;
+      for (size_t c = 0; c < P.size(); ++c) {
+        if (queryOnly(P[c]) || !queryOnly(U[c])) continue;
+        if (pairedHits.empty()) pairedHits = split(alignment.paired, false);
+        if (queryOnly(pairedHits[c])) P[c].clear();
+      }
     }
     std::vector<PxChain> chains;
     for (size_t c = 0; c < seqs.size(); ++c)
