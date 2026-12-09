@@ -2730,6 +2730,8 @@ int run(int argc, char** argv) {
     int off = 0;
     for (const string& f : cfg.featsSeq) {
       if (f == "chirality") chirOff = off;
+      // (the other block that the sampler rewrites, where there are coordinate groups to permute)
+      if (f == "coord_group_seq" && crdUniq.size() > 1) g.meta("crdOff", off);
       off += seqFeatureDim(f);
     }
   }
