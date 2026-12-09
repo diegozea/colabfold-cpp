@@ -55,7 +55,10 @@ struct TemplateResidue {
     return nullptr;
   }
 };
-struct TemplateStructure { bool hasChain = false; std::string chain; std::vector<TemplateResidue> residues; std::string sequence; };
+struct TemplateStructure {
+  bool hasChain = false; std::string chain; std::vector<TemplateResidue> residues; std::string sequence;
+  int counted = 0;                      // an mmCIF that lists no sequence: how many residues its chain has (else 0)
+};
 
 // a template's policy (template-input.js, dialect.js templatePolicyFor): how a modified residue reads - 0 its parent
 // (AF3), 1 an UNK holding its N ("unk_n"), 2 the hit dropped ("drop_hit"), 3 an UNK holding N/CA/C/CB ("unk_restype")
@@ -303,15 +306,22 @@ inline std::map<std::string, std::vector<std::pair<int, std::string>>> parseCifP
 inline TemplateStructure residuesFromCif(const std::string& text, const std::string* chain, const TemplatePolicy& policy = {}) {
   std::vector<CifAtom> atoms;
   auto labelled = [](const CifAtom& a) { return std::isfinite(a.labelSeq) && std::floor(a.labelSeq) == a.labelSeq; };
+  std::vector<CifAtom> parsed = parseCifAtoms(text);
+  // (AF3 counts unresolved residues only where the file lists its sequence; otherwise a chain's i-th residue is its number i)
+  std::map<std::string, std::map<std::pair<double, std::string>, int>> rank;
+  if (text.find("_entity_poly_seq.") == std::string::npos && text.find("_pdbx_poly_seq_scheme.") == std::string::npos)
+    for (auto& a : parsed)
+      if (labelled(a)) { auto& r = rank[a.chain]; a.labelSeq = r.insert({{a.labelSeq, a.iCode}, (int)r.size() + 1}).first->second; }
   // (an atom at occupancy 0 is still an atom of the template, as AlphaFold 3 has it: its template atom mask is 1 for every
   // atom present and occupancy is only recorded beside it (structure.py to_res_arrays). Occupancy only chooses between
   // alternate locations below. colabfold-cpp#3: a template whose atoms were all 0.00 aborted the whole job.)
-  for (auto& a : parseCifAtoms(text))
+  for (auto& a : parsed)
     if ((!a.hetero || a.resName == "MSE" || (keepsHetero(a.resName) && labelled(a))) && std::isfinite(a.x))
       atoms.push_back(a);
   TemplateStructure s;
   bool hasWanted = chain != nullptr || !atoms.empty();
   std::string wanted = chain ? *chain : (atoms.empty() ? "" : atoms[0].chain);
+  s.counted = (int)rank[wanted].size();
   auto keyOf = [](const CifAtom& a) { return jsNumber(a.resSeq) + a.iCode; };
   std::vector<AltAtom> alts;
   for (auto& a : atoms) if (hasWanted && a.chain == wanted) alts.push_back({keyOf(a), a.altLoc, a.occupancy});
@@ -545,6 +555,9 @@ inline Built buildTemplate(const BuildOptions& o) {
     for (auto& [q, ti] : *o.mapping) {
       if (!o.query.empty() && q >= (int)o.query.size())
         throw std::runtime_error("template mapping: query index " + std::to_string(q) + " is past the " + std::to_string(o.query.size()) + "-residue chain");
+      if (s.counted && ti >= s.counted)
+        throw std::runtime_error("template mapping: template index " + std::to_string(ti) + " is past its " + std::to_string(s.counted)
+                                 + " residues (this mmCIF lists no sequence, so templateIndices count the residues present, from 0)");
       if (labelled) { auto it = byLabel.find(ti); if (it != byLabel.end()) map.set(q, it->second); continue; }
       if (ti >= (int)s.residues.size())
         throw std::runtime_error("template mapping: template index " + std::to_string(ti) + " is past its " + std::to_string(s.residues.size()) + " residues");
