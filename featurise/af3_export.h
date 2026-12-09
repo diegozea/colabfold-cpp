@@ -162,6 +162,9 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   }
   struct SlotMask { TemplateSlot slot; std::vector<float> mask; };
   std::vector<SlotMask> slots;
+  const std::string familyOfTemplates = D.base.empty() ? D.name : D.base;
+  const bool atomisedShareTemplate = familyOfTemplates == "alphafold3" || familyOfTemplates == "protenix2" ||
+                                     familyOfTemplates == "mol1" || familyOfTemplates == "opendde";
   auto buildPart = [&](const TemplatePart& p, int k) {
     std::function<int(int)> tokenOf = [&, chain = p.queryChain](int residue) {
       if (chain < 0 || chain >= (int)residuesOfChain.size() || residue < 0 || residue >= (int)residuesOfChain[chain].size()) return -1;
@@ -181,6 +184,19 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
     if (b.dropped) {
       out.said.push_back("template " + std::to_string(k) + ": " + p.label + " dropped (this model reads no hit with a modified residue)");
       return std::optional<TemplateSlot>();
+    }
+    // An atomised query residue's atom tokens all read that residue's template row: AF3 and Protenix gather template
+    // features by standard_token_idxs, which repeats the residue's index for each of its atom tokens
+    // (alphafold3/model/features.py:250,269; protenix/data/template/template_featurizer.py:205, the same line in
+    // Mol-1 and OpenDDE). The other families are not checked against their own featurisers and keep the residue's
+    // template on its first token only.
+    if (atomisedShareTemplate) for (int t = 0; t < tokens; ++t) {
+      int r = batch.residueOfToken[t];
+      if (r < 0 || tokenOfResidue[r] == t) continue;
+      int first = tokenOfResidue[r], n = b.slot.slots;
+      b.slot.aatype[t] = b.slot.aatype[first];
+      std::copy_n(b.slot.atomMask.begin() + (size_t)first * n, n, b.slot.atomMask.begin() + (size_t)t * n);
+      std::copy_n(b.slot.atomPositions.begin() + (size_t)first * n * 3, n * 3, b.slot.atomPositions.begin() + (size_t)t * n * 3);
     }
     out.said.push_back("template " + std::to_string(k) + ": " + p.label + " -> query chain " + std::to_string(p.queryChain) + ", "
                        + std::to_string(b.residues) + "/" + std::to_string(b.of) + " residues" + (p.hasMapping ? " (the job's mapping)" : ""));
@@ -294,8 +310,7 @@ inline void addTemplates(Af3Export& out, const Args& args, const Batch& batch, c
   // before concatenating chains: a chain with no template is one GAP slot then zero (ALA) slots, and a chain with k
   // templates has zero slots after its k-th (protenix/data/template/template_featurizer.py:150-195,
   // template_utils.py:178-186; mol/data/template/template_featurizer.py:190; opendde ...:110)
-  const std::string templateFamily = D.base.empty() ? D.name : D.base;
-  const bool protenixTemplates = templateFamily == "protenix2" || templateFamily == "mol1" || templateFamily == "opendde";
+  const bool protenixTemplates = familyOfTemplates == "protenix2" || familyOfTemplates == "mol1" || familyOfTemplates == "opendde";
   if (protenixTemplates) for (size_t k = 1; k < slots.size(); ++k) {
     auto& slot = slots[k].slot;
     std::set<int> coveredChains;
