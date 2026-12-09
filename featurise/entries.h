@@ -116,6 +116,7 @@ inline void addBatch(Entries& e, const Batch& b, bool withBondMatrix = true) {
   if (!b.contactConditioning.empty()) {
     e.t(p + "contactConditioning", b.contactConditioning); e.t(p + "contactThreshold", b.contactThreshold);
   }
+  if (!b.contactState.empty()) e.t(p + "contactState", b.contactState);
   if (!b.tokenDistanceRestraint.empty()) {
     e.t(p + "tokenDistanceRestraint", b.tokenDistanceRestraint);
     e.t(p + "tokenPairPocketRestraint", b.tokenPairPocketRestraint);

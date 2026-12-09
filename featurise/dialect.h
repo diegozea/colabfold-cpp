@@ -183,6 +183,8 @@ inline FamilyFlags familyFlagsOf(const DialectRow& r) {
   f.canonicalSmilesNames = flag(r, "canonicalSmilesNames");
   f.emptyTemplateGapAll = flag(r, "emptyTemplateGapAll");
   f.unknownMasked = flag(r, "unknownMasked");
+  f.msaFree = flag(r, "msaFree");
+  f.ccdIdealConformers = flag(r, "ccdIdealConformers");
   return f;
 }
 
@@ -206,7 +208,7 @@ inline const FamilyFlags& familyFor(const std::string& model) {
 // The conventions the featuriser alone reads: not `trunk.dialect.*` lines.
 inline bool featuriserOnlyKey(const std::string& key) {
   static const char* const only[] = {"protenixConformers", "boltz2ConformerSets", "intellifold2Conformers",
-                                     "canonicalSmilesNames", "emptyTemplateGapAll", "unknownMasked"};
+                                     "canonicalSmilesNames", "emptyTemplateGapAll", "unknownMasked", "ccdIdealConformers"};
   for (const char* k : only) if (key == k) return true;
   return false;
 }

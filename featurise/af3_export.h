@@ -29,6 +29,7 @@
 #include "tables.h"
 #include "search.h"
 #include "templates.h"
+#include "helico_contacts.h"
 
 namespace lf {
 
@@ -748,6 +749,10 @@ inline Af3Export exportAf3(const Args& args) {
       }
     }
   }
+  // msaFree (helico): an alignment would be read by nothing - the profile is zeroed and the MSA module skipped - so one
+  // handed in is refused rather than dropped (and a search would send the sequences to a server for nothing)
+  if (D.msaFree && (alignment.present || jobAlignment || args.has("search") || !args.option("searched").empty()))
+    throw std::runtime_error(familyName + " reads no alignment (it was trained without one): drop --search/--a3m, and give it --contacts=");
   // --searched=<dir>: a search an earlier featurisation saved there (featuriseAf3Into), read back as that search set it
   if (!args.option("searched").empty()) {
     if (alignment.present || jobAlignment || args.has("search") || args.has("search-templates"))
@@ -915,6 +920,7 @@ inline Af3Export exportAf3(const Args& args) {
   o.ccdUnknownResidue = D.ccdUnknownResidue; o.declaredBondFeature = D.declaredBondFeature; o.chaiConformers = D.chaiConformers;
   o.protenixConformers = D.protenixConformers; o.boltz2ConformerSets = D.boltz2ConformerSets;
   o.intellifold2Conformers = D.intellifold2Conformers;
+  if (D.ccdIdealConformers) o.ccdIdeal = [&components](const std::string& code) { return components.get(code); };
   o.declaredBondLeavingAtoms = D.declaredBondLeavingAtoms; o.keepLigandLeavingAtoms = D.keepLigandLeavingAtoms;
   o.dnaGapMsa = D.dnaGapMsa; o.modifiedLeavingAtEnds = D.modifiedLeavingAtEnds;
   o.modifiedNucleotideKeepsOp3 = D.modifiedNucleotideKeepsOp3; o.modifiedProteinLetter = D.modifiedProteinLetter;
@@ -1096,6 +1102,20 @@ inline Af3Export exportAf3(const Args& args) {
     }
   }
   if (D.unknownMasked) clearUnknownMsa(batch, unknownMaskedTokens(batch));   // (after every family's own MSA rows)
+  // helico (msaFree): trained with no alignment by any route - the port skips the MSA module, and s_inputs' profile and
+  // deletion mean are zero whatever the job's alignment held (Helico's model/features.py build_s_inputs, use_msa=False)
+  if (D.msaFree) {
+    std::fill(batch.profile.begin(), batch.profile.end(), 0.0f);
+    std::fill(batch.deletionMean.begin(), batch.deletionMean.end(), 0.0f);
+  }
+  // helico's contact map (helico_contacts.h), which no other family reads: refused for them rather than dropped
+  if (!args.option("contacts").empty()) {
+    if (dialectRow(familyName).name != "helico")
+      throw std::runtime_error("--contacts is Helico's contact map (--model=helico); " + familyName + " reads none");
+    out.said.push_back(helicoContactState(batch, args.option("contacts"), readFile(args.option("contacts")), args.option("contacts-top")));
+  } else if (!args.option("contacts-top").empty()) {
+    throw std::runtime_error("--contacts-top cuts a --contacts file, and there is none");
+  }
   // the trunk's rows a pass, drawn afresh each (msa_draw.h): AF3's num_msa 1024, or the family's own (dialect msaDepth:
   // OpenDDE's msa_depth 1280, config/data.py)
   const std::string stated = dialectRow(familyName).value("msaDepth");
@@ -1115,6 +1135,13 @@ inline Af3Export exportAf3(const Args& args) {
   // the template slots (templates.h, each part by the page's buildTemplate), rf3's stereocentres, then the embedder's
   // passes - in the exporter's order
   std::vector<std::string> chains = splitOn(sequence, ':');
+  // helico: its template embedder never reads a template - it always builds Protenix's four dummy slots (Helico's
+  // model/template.py) - so one handed in would be taken by weights that never saw one: refused, never folded
+  if (dialectRow(familyName).name == "helico") {
+    bool any = !args.option("template").empty() || args.has("search-templates") || !args.option("template-search-chains").empty();
+    for (auto& list : jobTemplates) any = any || !list.empty();
+    if (any) throw std::runtime_error("helico takes no template (its weights only ever saw empty slots); give it --contacts=");
+  }
   addTemplates(out, args, batch, D, chains, jobTemplates, haveJob ? &request : nullptr, found);
   // (the job's declared bonds as LINK records, as export-model.mjs passes them to toPdb)
   batch.asymId = batch.outputAsymId;

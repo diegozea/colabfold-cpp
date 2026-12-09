@@ -173,6 +173,8 @@ inline void embedderWeights(Walk& w, const std::string& p) {
   }
   // chai1's blob revision 3: RelativeChain/RelativeEntity rows and the trunk half of the declared-bond projection
   w.wholeIfPresent(p + ".chaiChainEntity", EVO + "/chai1_chain_entity");
+  // helico: its three-state contact table (3, C_z), added into z_init: 0 unknown, 1 no contact, 2 contact
+  w.wholeIfPresent(p + ".helicoContact", "contact_conditioning/weights");
   w.wholeIfPresent(p + ".chaiBondTrunk", EVO + "/chai1_bond_trunk/weights");
   // ...and the trunk half of its restraint columns (af3-any-model's converter; the blob after 409646df): a job's pocket
   // and contact constraints read through it as a table (constraints.h chai1RestraintTable)
@@ -469,6 +471,9 @@ inline void atomBlockWith(Walk& w, const std::string& p, const std::string& root
   opt("qSingleCondScaleBias", "qsingle_cond_scale/bias"); at("qSingleCondBias", "qsingle_cond_bias/weights");
   opt("kSingleCondLayerNormScale", "ksingle_cond_layer_norm/scale"); at("kSingleCondScaleWeights", "ksingle_cond_scale/weights");
   opt("kSingleCondScaleBias", "ksingle_cond_scale/bias"); at("kSingleCondBias", "ksingle_cond_bias/weights");
+  // helico: the adaptive LayerNorm's shift bias (its norm_s carries a bias whose shift half folds nowhere else)
+  maybe("qSingleCondShift", "qsingle_cond_bias/bias"); maybe("kSingleCondShift", "ksingle_cond_bias/bias");
+  maybe("ffwSingleCondShift", "ffw_single_cond_bias/bias");
   at("qProjection", "q_projection/weights"); at("qBias", "q_projection/bias"); at("kProjection", "k_projection/weights");
   at("vProjection", "v_projection/weights");
   if (chai) {
@@ -610,6 +615,7 @@ inline void diffusionWeights(Walk& w, const std::string& p, const Dialect& d, bo
       auto opt = [&](const std::string& path, const std::string& leaf) { if (chai) maybeTx(path, leaf); else at(path, leaf); };
       opt("SingleCondLayerNormScale", "single_cond_layer_norm/scale"); at("SingleCondScaleWeights", "single_cond_scale/weights");
       opt("SingleCondScaleBias", "single_cond_scale/bias"); at("SingleCondBias", "single_cond_bias/weights");
+      maybeTx("SingleCondShift", "single_cond_bias/bias"); maybeTx("ffwSingleCondShift", "ffw_single_cond_bias/bias");   // (helico)
       at("qProjection", "q_projection/weights"); at("qBias", "q_projection/bias"); at("kProjection", "k_projection/weights");
       at("vProjection", "v_projection/weights");
       if (chai) {

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <map>
 #include <set>
 #include <stdexcept>
@@ -46,6 +47,7 @@ struct FeaturiseOptions {
   bool declaredBondFeature = false;               // chai1: every declared bond, [from][to], in declaredBondMatrix
   bool chaiConformers = false;                    // chai1: standard residues on chai-lab's conformers
   bool protenixConformers = false;                // protenix2, mol1, opendde: on Protenix's CCD-cache conformers
+  std::function<Component(const std::string&)> ccdIdeal;   // helico: a standard residue's CCD entry, its ideal coordinates
   bool boltz2ConformerSets = false;               // boltz2: each residue drawn from Boltz-2's ten stored (conformerSeed)
   bool intellifold2Conformers = false;            // intellifold2: on its CCD cache's Computed conformer, uncentred
   bool esmfold2Conformers = false;                // esmfold2: on biohub's ccd.pkl Computed conformer, as-is
@@ -105,6 +107,7 @@ struct Batch {
   // a job's pocket and contact constraints (constraints.h), empty when it has none: boltz2's contact conditioning
   // (classes, as floats) and threshold, chai-1's two distance restraints (-1 where none); each tokens x tokens
   std::vector<float> contactConditioning, contactThreshold, tokenDistanceRestraint, tokenPairPocketRestraint;
+  std::vector<float> contactState;                 // helico's contact map (helico_contacts.h): 0 unknown, 1 absent, 2 present
   std::vector<LigandSpan> ligandSpans; std::vector<ModifiedSpan> modifiedSpans;
   std::vector<int> residueOfToken; std::vector<float> chainOfResidue;
   std::vector<int> chiralKeys;                     // rf3's chiral plane-pair keys, dense slots four at a time (chiralKeysOf)
@@ -1381,6 +1384,30 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   // which skips boltz2's raw last group (featurise.js)
   if (o.chaiConformers) for (int t = 0; t < tokens; ++t) overrideConformer(t, chai1Conformers());
   if (o.protenixConformers) for (int t = 0; t < tokens; ++t) overrideConformer(t, protenixConformers());
+  // helico: every standard residue on its CCD entry's ideal coordinates, matched by atom name (Helico's data.py
+  // to_features reads pdbx_model_Cartn_*_ideal for each residue it tokenises); the centring below as for any family
+  if (o.ccdIdeal) {
+    std::map<std::string, Component> entries;
+    for (int t = 0; t < tokens; ++t) {
+      if (share[{ b.asymId[t], b.residueIndex[t] }] > 1 || b.aatype[t] < 0 || b.aatype[t] > 30) continue;
+      const std::string code = NAMES[b.aatype[t]];
+      if (code == "UNK" || code == "N" || code == "-" || code.empty()) continue;
+      auto it = entries.find(code);
+      if (it == entries.end()) it = entries.emplace(code, o.ccdIdeal(code)).first;
+      for (int k = 0; k < DENSE; ++k) {
+        const int flat = t * DENSE + k;
+        if (b.refMask[flat] == 0) continue;
+        std::string name;
+        for (int c = 0; c < 4; ++c) { int v = b.refAtomNameChars[flat * 4 + c]; if (v >= 0 && v < 64) name += (char)(v + 32); }
+        while (!name.empty() && name.back() == ' ') name.pop_back();
+        while (!name.empty() && name.front() == ' ') name.erase(name.begin());
+        for (auto& a : it->second.atoms) if (name == a.name) {
+          b.refPos[flat * 3] = (float)a.x; b.refPos[flat * 3 + 1] = (float)a.y; b.refPos[flat * 3 + 2] = (float)a.z;
+          break;
+        }
+      }
+    }
+  }
   if (o.intellifold2Conformers) for (int t = 0; t < tokens; ++t) overrideConformer(t, intellifold2Conformers());
   if (o.esmfold2Conformers) {   // (esmfold2: biohub's ccd.pkl, as-is - a ligand it lists too, one atom a token)
     for (int t = 0; t < tokens; ++t) overrideConformer(t, esmfold2Conformers());
