@@ -267,7 +267,7 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
       for (auto& record : records) {
         size_t nl = record.find('\n');
         std::string seq;
-        if (nl != std::string::npos) for (char c : record.substr(nl + 1)) if (!std::isspace((unsigned char)c)) seq += c;
+        if (nl != std::string::npos) for (char c : record.substr(nl + 1)) if (c && !std::isspace((unsigned char)c)) seq += c;   // (MMseqs2 ends its A3M with a NUL)
         std::vector<int> r;
         std::vector<double> d;
         int ins = 0;
@@ -293,11 +293,13 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     std::map<int, Msa> chainMsa;
     size_t proteinAt = 0;
     for (size_t c = 0; c < chainSeqs.size(); ++c) {
-      if (c >= chainKinds.size() || chainKinds[c] != "protein") continue;
+      if (c < chainKinds.size() && chainKinds[c] != "protein") continue;
       std::string path = proteinAt < a3ms.size() ? a3ms[proteinAt] : "";
       ++proteinAt;
       Msa m;
+      const size_t twin = std::find(chainSeqs.begin(), chainSeqs.end(), chainSeqs[c]) - chainSeqs.begin();
       if (!path.empty()) m = parse(readFile(path));
+      else if (proteinAt > a3ms.size() && chainMsa.count((int)twin)) m = chainMsa[(int)twin];   // (esm gives every copy its entry's)
       else {
         std::vector<int> r;
         for (char ch : chainSeqs[c]) r.push_back(code(ch));
