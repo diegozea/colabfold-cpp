@@ -233,12 +233,17 @@ inline std::string blob(const std::string& root, const std::string& name) {
     if (old.empty() || !exists(old)) continue;
     if (old == path || old != companion) { printf("  %s: af3-any-model's blob has a newer revision; fetching it afresh\n", name.c_str()); fflush(stdout); }
     // (and the old one's decompressed shards go with it: the loader reads <file>.raw/ once it has a `done`)
+    // (under the decompressed cache's own lock, the one the ports' loaders take - <blob>.raw.lock - so no loader reads a
+    // half-deleted cache)
     std::string raw = old + ".raw";
+    int lockFd = open((raw + ".lock").c_str(), O_CREAT | O_RDWR, 0644);
+    if (lockFd >= 0) flock(lockFd, LOCK_EX);
     if (DIR* d = opendir(raw.c_str())) {
       while (dirent* e = readdir(d)) { std::string n = e->d_name; if (n != "." && n != "..") std::remove((raw + "/" + n).c_str()); }
       closedir(d);
       rmdir(raw.c_str());
     }
+    if (lockFd >= 0) { flock(lockFd, LOCK_UN); close(lockFd); }
     std::remove(old.c_str());
   }
   long long size = remoteSize(url);
