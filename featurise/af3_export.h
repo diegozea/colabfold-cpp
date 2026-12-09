@@ -1106,7 +1106,7 @@ inline Af3Export exportAf3(const Args& args) {
   batch.residueIndex = numberedResidues(batch, numbering.model);
   addBatch(E, batch, !D.chaiTokenEmbedding);
   E.i("batch.outputAsymId", batch.outputAsymId);
-  if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch);
+  if (D.chaiTokenEmbedding) addEsm2Inputs(E, batch, o);
   E.i("batch.contactClasses", af3ContactClasses(batch));
   if (D.structuralTokens) addStructural(E, batch);
   out.tokens = batch.tokens;
