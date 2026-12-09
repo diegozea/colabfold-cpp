@@ -72,7 +72,7 @@ TEMPLATES (up to four slots)
                            template into one slot as AlphaFold 3 does (chains masked from each other), ','
                            separates slots:
                            --template=1brs.pdb:A@0+1brs.pdb:D@1
-                           --template=a.pdb:A@0&b.pdb:A@1
+                           --template='a.pdb:A@0&b.pdb:A@1'
   --no-span-chains         a '+'-joined slot's chains masked from each other, as '&' packs them (it speaks across
                            them by default: one structure's interface)
   --search-templates       each protein chain's best four hits from the MMseqs2 search
@@ -83,7 +83,7 @@ FOLD
   --out=<path>             fold.pdb by default; a .cif name writes mmCIF
   --samples=N              diffusion samples per seed, ranked by AlphaFold 3's ranking score (1)
   --seed=N | --seeds=a,b   the job's modelSeeds, else 42
-  --recycles=N             trunk recycles, N+1 passes (3)
+  --recycles=N             trunk recycles, N+1 passes - N for Chai-1 (3)
   --recycle-tolerance=<A>  stop recycling once the prediction moves less than this
   --steps=N                diffusion steps (200)
   --update=euler --schedule=karras
