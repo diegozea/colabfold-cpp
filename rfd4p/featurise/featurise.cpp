@@ -2040,7 +2040,10 @@ int run(int argc, char** argv) {
       return 1;
     }
     if (!Json::absent(spec.get("contig"))) contig = spec.get("contig")->s;
-    if (!Json::absent(spec.get("nsteps"))) nsteps = (int)spec.get("nsteps")->n;
+    if (const Json* v = spec.get("nsteps"); !Json::absent(v)) {
+      if (!(v->n >= 1 && v->n <= 100000)) { fprintf(stderr, "nsteps must be a number from 1 to 100000\n"); return 1; }
+      nsteps = (int)v->n;
+    }
     for (const char* k : {"recycleSchedule", "recycle_schedule"}) {
       const Json* v = spec.get(k);
       if (!Json::absent(v)) recycleSchedule = v->isNumber() ? rfd4p::yaml::keyText(*v) : v->s;
@@ -2143,6 +2146,7 @@ int run(int argc, char** argv) {
           return 1;
         }
         if (tail != 0 && !(tail >= 1)) { fprintf(stderr, "tail_steps must be positive\n"); return 1; }
+        if (tail * mult > 1e9) { fprintf(stderr, "tail_steps or tail_step_multiplier is too large\n"); return 1; }
         m.schedule.tailSteps = (int)tail;
         m.schedule.tailMult = (int)mult;
         const Json* gt = mj->get("gt");
