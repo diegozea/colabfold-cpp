@@ -123,7 +123,8 @@ OUTPUT (for --out=fold.pdb)
 
 GPUS AND MEMORY
   --gpus=N|all             one fold across several GPUs (one process a GPU, the pair split between them) - one job
-                           at a time: not with --serve, --frames, --save-* or --recycle-tolerance, nor chai1 or opendde
+                           at a time: not with --batch, --serve, --frames, --save-* or --recycle-tolerance, nor chai1
+                           or opendde
   --memory=<GB>            hold the fold to this much device memory (the big-input paths take over sooner)
 
 DIAGNOSTICS
@@ -278,7 +279,7 @@ MANY FOLDS
                              fold_s2.cif --job=calmodulin.json --seed=2
 
 GPUS AND DIAGNOSTICS
-  --gpus=N|all             the trunk across several GPUs (one process a GPU) - not with --frames
+  --gpus=N|all             the trunk across several GPUs (one process a GPU) - not with --batch or --frames
   --mem                    device memory in use at each phase, and the largest scratch buffers
   --profile                the trunk's busiest kernels, and the start-up's times (needs CUPTI)
 
@@ -776,6 +777,8 @@ int main(const char* port, int argc, char** argv, int (*fold)(int, char**)) {
       std::string n = flagName(a);
       if (inputFlags().count(n) && !readsInput(name).count(n)) throw std::runtime_error(name + " takes no --" + n);
     }
+    // (the ranks share one input directory - tempDir - and all but rank 0 leave after the first fold)
+    if (mgRank() >= 0 && !run.args.option("batch").empty()) throw std::runtime_error("several GPUs fold one job at a time: no --batch");
     if (name == "af3") return af3(run, fold, argv[0]);
     if (name == "af2") return af2(run, fold, argv[0]);
     if (name == "bioemu2") return bioemu2(run, fold, argv[0]);
