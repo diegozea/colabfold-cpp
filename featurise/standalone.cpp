@@ -462,6 +462,7 @@ static int af3Client(Run& run) {
   Run probe = run; probe.model = model;
   for (auto& f : ccdFlag(probe)) extra.push_back(f);
   featuriseAf3Into(withAll(without(run.list, {"server"}), extra)(in), in);
+  keepSearched(in, run.out);
   // the job: its input, then a flag a line (--out, --frames and --motif absolute: the server runs elsewhere)
   std::string flags = in + "\n";
   bool out = false;
@@ -525,10 +526,11 @@ static int af3Batch(Run& run, const std::vector<std::string>& foldArgs, const st
     if (!FEATURISED) return;
     for (auto& d : BATCH_DIRS) if (system(("rm -rf " + search::shellQuote(d.substr(0, d.rfind('/')))).c_str())) {}
   });
-  std::thread([lines, extra] {
+  std::thread([lines, outs, extra] {
     for (size_t k = 0; k < lines.size(); ++k) {
       try {
         featuriseAf3Into(withAll(lines[k], extra)(BATCH_DIRS[k]), BATCH_DIRS[k]);
+        keepSearched(BATCH_DIRS[k], outs[k]);
       } catch (const std::exception& e) {
         fprintf(stderr, "Error (line %zu): %s\n", k + 1, e.what()); fflush(stderr);
         try { fetch::makeDirs(BATCH_DIRS[k]); writeText(BATCH_DIRS[k] + "/model.failed", std::string(e.what()) + "\n"); } catch (...) {}
