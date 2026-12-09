@@ -1415,6 +1415,10 @@ namespace lf::chem {
 
 inline Component smilesComponent(const std::string& smiles, const std::string& code) {
   Graph g = parseSmiles(smiles);
+  // the geometry follows the perceived aromaticity, not the letter case: a Kekule SMILES (PubChem's) is the same molecule
+  const std::vector<int> orders = rdkitBondOrders(g);
+  for (size_t k = 0; k < g.bonds.size(); ++k)
+    if (orders[k] == 4) g.bonds[k].aromatic = g.atoms[g.bonds[k].from].aromatic = g.atoms[g.bonds[k].to].aromatic = true;
   Bounds bounds = distanceBounds(g);
   int contradictions = smoothBounds(bounds);
   if (contradictions > 0)
@@ -1455,7 +1459,6 @@ inline Component smilesComponent(const std::string& smiles, const std::string& c
   }
   for (auto& centre : R.chiral) c.atoms[centre.atom].stereo = true;   // (rf3's chirality features: featurise.h chiralKeysOf)
   // AROMATIC only where RDKit's aromaticity model perceives it (component.js): an aryl-aryl bond is SINGLE
-  std::vector<int> orders = rdkitBondOrders(g);
   for (size_t k = 0; k < g.bonds.size(); ++k) {
     const Bond& b = g.bonds[k];
     bool closer = b.ring && !b.fromOpener;
