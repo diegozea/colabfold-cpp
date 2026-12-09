@@ -1361,11 +1361,12 @@ inline double boundsError(const std::vector<double>& p, const Bounds& B, const R
   }
   for (auto& c : R.chiral) {
     double volume = signedVolume(p, c.neighbours[0], c.neighbours[1], c.neighbours[2], c.neighbours[3]);
-    double wanted = c.sign, target = 0.4;
+    // a tetrahedral centre spans about 2.5 A^3 with three of its neighbours, and its four neighbours about 10
+    double wanted = c.sign, target = std::count(c.neighbours, c.neighbours + 4, c.atom) ? 2 : 8, weight = 1 / (target * target);
     if (volume * wanted >= target) continue;
     double shortBy = target - volume * wanted;
-    error += shortBy * shortBy * 4;
-    if (gradient) addVolumeGradient(p, c.neighbours[0], c.neighbours[1], c.neighbours[2], c.neighbours[3], -8 * shortBy * wanted, *gradient);
+    error += shortBy * shortBy * weight;
+    if (gradient) addVolumeGradient(p, c.neighbours[0], c.neighbours[1], c.neighbours[2], c.neighbours[3], -2 * weight * shortBy * wanted, *gradient);
   }
   return error;
 }
