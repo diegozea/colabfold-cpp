@@ -552,7 +552,7 @@ inline Annotations readAnnotations(const AtomSite& a, const Block& block,
     } else if (name.rfind("condition_sequence-probability-", 0) == 0) {
       derived = {"float", 1, NAN, ""};
       spec = &derived;
-    } else if (name.rfind("mask_sequence-probability-", 0) == 0) {
+    } else if (name.rfind("mask_sequence-probability-", 0) == 0 || name == "atomize") {
       derived = {"bool", 1, 0, ""};
       spec = &derived;
     } else if (name == "condition_cath-label_1_residue" && !block.count(name)) {

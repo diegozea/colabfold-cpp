@@ -677,6 +677,10 @@ inline void annotateCovalentModificationsAndAtomize(AtomArray& a) {
 
   a.isCovalentModification.assign(n, 0);
   a.atomize.resize(n, 0);
+  // An annotated input may mark a standard residue in its own `atomize` column.
+  if (const auto marked = a.ann.ints.find("atomize"); marked != a.ann.ints.end()) {
+    for (size_t i = 0; i < n; ++i) a.atomize[i] |= marked->second[i];
+  }
   for (size_t r = 0; r < nRes; ++r) {
     const int s = starts[r], e = starts[r + 1];
     const bool atomise = !localLatentResidues().count(a.site.resName[s]) || a.atomize[s];
