@@ -74,9 +74,14 @@ inline bioemu2::Template smilesTemplate(const std::string& smiles) {
   t.element = trip.bioemu2.element;
   t.charge.assign(trip.bioemu2.charge.begin(), trip.bioemu2.charge.end());   // (the template keeps charges as doubles)
   std::vector<const CompAtom*> placed;
+  // (the round trip's order counts a [H] that RDKit keeps, as in [H]/N=C, which the component has merged)
+  std::vector<int> componentAtom;
+  int at = 0;
+  for (auto& a : chem::parseSmiles(smiles, true).atoms)
+    componentAtom.push_back(at < (int)c.atoms.size() && c.atoms[at].element == a.element ? at++ : -1);
   for (size_t i = 0, k = 0; i < trip.atoms.size(); ++i) {
     if (trip.atoms[i].element == 1) continue;
-    const int from = trip.order[i];
+    const int from = trip.order[i] < 0 ? -1 : componentAtom[trip.order[i]];
     if (from < 0 || from >= (int)c.atoms.size() || c.atoms[from].element != trip.bioemu2.element[k])
       throw std::runtime_error("BioEmu2: SMILES " + smiles + ": the InChI round trip's atom " + std::to_string(i) +
                                " has no matching SMILES atom");

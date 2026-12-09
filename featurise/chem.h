@@ -126,7 +126,7 @@ inline void kekulize(Graph& g) {
       if (b.order == 1.5) { used += 1; ++aromaticNeighbours; }
       else used += b.order;
     }
-    used += info.bracket ? (info.hasHydrogens ? info.hydrogens : 0) : 0;
+    used += info.hasHydrogens ? info.hydrogens : 0;
     double target = v->second + (info.symbol == "B" ? -info.charge : info.charge);
     if (used < target && aromaticNeighbours > 0) needsDouble.push_back(atom);
   }
@@ -478,6 +478,10 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
           for (auto& st : lists[host]) if (g.bonds[st.bond].order == 2) definesStereo = true;
         if (definesStereo) continue;
       }
+      if (const Bond& own = g.bonds[lists[index][0].bond]; own.direction != 0)   // its / or \ passes to the host's other single bond
+        for (auto& st : lists[host])
+          if (Bond& other = g.bonds[st.bond]; other.order == 1 && other.direction == 0)
+            other.direction = (own.direction == '/') == ((own.from == host) != (other.from == host)) ? '/' : '\\';
       g.atoms[host].hydrogens = (g.atoms[host].hasHydrogens ? g.atoms[host].hydrogens : 0) + 1;
       g.atoms[host].hasHydrogens = true;
       drop[index] = 1;
@@ -516,15 +520,15 @@ inline Graph parseSmiles(const std::string& text, bool rdkitHydrogens = false) {
     for (auto& b : g.bonds) { order[b.from] += b.order; order[b.to] += b.order; }
     for (size_t i = 0; i < g.atoms.size(); ++i) {
       Atom& a = g.atoms[i];
-      if (a.hasHydrogens) continue;
+      if (a.bracket) continue;       // (an unbracketed atom is filled up beyond any [H] merged into it)
       a.hasHydrogens = true;
       auto v = IMPLICIT.find(a.symbol);
       if (v == IMPLICIT.end()) { a.hydrogens = 0; continue; }
-      double used = std::ceil(order[i] - 1e-9);
+      double used = std::ceil(order[i] - 1e-9) + a.hydrogens;
       int shift = a.symbol == "B" ? -a.charge : a.charge;
       int target = INT32_MIN;
       for (int valence : v->second) if (valence + shift >= used) { target = valence; break; }
-      a.hydrogens = target == INT32_MIN ? 0 : (int)jmax(0, target + shift - used);
+      a.hydrogens += target == INT32_MIN ? 0 : (int)jmax(0, target + shift - used);
     }
   }
   delocalizeCharges(g);
