@@ -427,7 +427,7 @@ inline Af2Export exportAf2(const Args& args) {
   Entries& E = out.entries;
   E.i("aatype", F.aatype);
   E.i("residue_index", F.residueIndex);
-  E.i("output_residue_index", outputResidueIndex);
+  if (!chains.empty()) E.i("output_residue_index", outputResidueIndex);   // (--a3m alone names no chains)
   E.t("seq_mask", F.seqMask);
   E.i("asym_id", F.chainAware ? F.asymId : std::vector<int>(L, 0));
   E.i("entity_id", F.chainAware ? F.entityId : std::vector<int>(L, 0));
