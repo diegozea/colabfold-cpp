@@ -1380,6 +1380,7 @@ inline Component smilesComponent(const std::string& smiles, const std::string& c
     a.name = symbol + std::to_string(++counts[symbol]);
     c.atoms.push_back(a);
   }
+  for (auto& centre : R.chiral) c.atoms[centre.atom].stereo = true;   // (rf3's chirality features: featurise.h chiralKeysOf)
   // AROMATIC only where RDKit's aromaticity model perceives it (component.js): an aryl-aryl bond is SINGLE
   std::vector<int> orders = rdkitBondOrders(g);
   for (size_t k = 0; k < g.bonds.size(); ++k) {
