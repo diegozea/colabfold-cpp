@@ -1,5 +1,5 @@
 // Templates, as the page builds them: web/template-source.js buildTemplate (a PDB or mmCIF chain, aligned to the
-// query by web/align.js's local alignment, or mapped by the job's own indices), shared/af3/featurise/
+// query by a BLOSUM62 local alignment, or mapped by the job's own indices), shared/af3/featurise/
 // template-input.js (the dense-24 and atom37 slots, merging), template-features.js (AF3's template geometry -
 // pseudo-beta distogram, backbone frames, unit vectors - chai's distogram, rf3's CA histogram, boltz2's 109
 // columns) and template-fused-features.js (protenix's 108, and the sparse rows every fused embedder reads).
@@ -363,36 +363,55 @@ inline TemplateStructure residuesFromCif(const std::string& text, const std::str
 }
 
 // ---------------------------------------------------------------- the query map
-// web/align.js alignPositions: Smith-Waterman, match 2 / mismatch -1 / gap -2, ties to the diagonal, then up
+inline int blosum62(char a, char b) {
+  static const std::string order = "ARNDCQEGHILKMFPSTWYV";
+  static const int8_t S[20][20] = {
+    { 4,-1,-2,-2, 0,-1,-1, 0,-2,-1,-1,-1,-1,-2,-1, 1, 0,-3,-2, 0},
+    {-1, 5, 0,-2,-3, 1, 0,-2, 0,-3,-2, 2,-1,-3,-2,-1,-1,-3,-2,-3},
+    {-2, 0, 6, 1,-3, 0, 0, 0, 1,-3,-3, 0,-2,-3,-2, 1, 0,-4,-2,-3},
+    {-2,-2, 1, 6,-3, 0, 2,-1,-1,-3,-4,-1,-3,-3,-1, 0,-1,-4,-3,-3},
+    { 0,-3,-3,-3, 9,-3,-4,-3,-3,-1,-1,-3,-1,-2,-3,-1,-1,-2,-2,-1},
+    {-1, 1, 0, 0,-3, 5, 2,-2, 0,-3,-2, 1, 0,-3,-1, 0,-1,-2,-1,-2},
+    {-1, 0, 0, 2,-4, 2, 5,-2, 0,-3,-3, 1,-2,-3,-1, 0,-1,-3,-2,-2},
+    { 0,-2, 0,-1,-3,-2,-2, 6,-2,-4,-4,-2,-3,-3,-2, 0,-2,-2,-3,-3},
+    {-2, 0, 1,-1,-3, 0, 0,-2, 8,-3,-3,-1,-2,-1,-2,-1,-2,-2, 2,-3},
+    {-1,-3,-3,-3,-1,-3,-3,-4,-3, 4, 2,-3, 1, 0,-3,-2,-1,-3,-1, 3},
+    {-1,-2,-3,-4,-1,-2,-3,-4,-3, 2, 4,-2, 2, 0,-3,-2,-1,-2,-1, 1},
+    {-1, 2, 0,-1,-3, 1, 1,-2,-1,-3,-2, 5,-1,-3,-1, 0,-1,-3,-2,-2},
+    {-1,-1,-2,-3,-1, 0,-2,-3,-2, 1, 2,-1, 5, 0,-2,-1,-1,-1,-1, 1},
+    {-2,-3,-3,-3,-2,-3,-3,-3,-1, 0, 0,-3, 0, 6,-4,-2,-2, 1, 3,-1},
+    {-1,-2,-2,-1,-3,-1,-1,-2,-2,-3,-3,-1,-2,-4, 7,-1,-1,-4,-3,-2},
+    { 1,-1, 1, 0,-1, 0, 0, 0,-1,-2,-2, 0,-1,-2,-1, 4, 1,-3,-2,-2},
+    { 0,-1, 0,-1,-1,-1,-1,-2,-2,-1,-1,-1,-1,-2,-1, 1, 5,-2,-2, 0},
+    {-3,-3,-4,-4,-2,-2,-3,-2,-2,-3,-2,-3,-1, 1,-4,-3,-2,11, 2,-3},
+    {-2,-2,-2,-3,-2,-1,-2,-3, 2,-1,-1,-2,-1, 3,-3,-2,-2, 2, 7,-1},
+    { 0,-3,-3,-3,-1,-2,-2,-3,-3, 3, 1,-2, 1,-1,-2,-2, 0,-3,-1, 4}};
+  size_t i = order.find(a), j = order.find(b);
+  if (i == std::string::npos || j == std::string::npos) return a == b ? 1 : -1;   // (a run of X still aligns to a run of UNK)
+  return S[i][j];
+}
+// Smith-Waterman as BLAST and MMseqs2 score it: BLOSUM62, a gap of k costing 11 + k; ties to the diagonal, then up
 inline std::vector<std::pair<int, int>> alignPositions(const std::string& a, const std::string& b) {
   int n = (int)a.size(), m = (int)b.size();
   if (n == 0 || m == 0) return {};
-  std::vector<double> score((size_t)(n + 1) * (m + 1), 0);
-  std::vector<uint8_t> from((size_t)(n + 1) * (m + 1), 0);
+  const int OPEN = 12, EXTEND = 1;
+  std::vector<int> score((size_t)(n + 1) * (m + 1), 0), up(score), left(score);
   auto at = [&](int i, int j) { return (size_t)i * (m + 1) + j; };
-  double bestScore = 0;
+  auto diagonal = [&](int i, int j) { return score[at(i - 1, j - 1)] + blosum62(a[i - 1], b[j - 1]); };
   int bestI = 0, bestJ = 0;
   for (int i = 1; i <= n; ++i)
     for (int j = 1; j <= m; ++j) {
-      double diagonal = score[at(i - 1, j - 1)] + (a[i - 1] == b[j - 1] ? 2 : -1);
-      double up = score[at(i - 1, j)] - 2, left = score[at(i, j - 1)] - 2;
-      double best = 0;
-      int direction = 3;
-      if (diagonal > best) { best = diagonal; direction = 0; }
-      if (up > best) { best = up; direction = 1; }
-      if (left > best) { best = left; direction = 2; }
-      score[at(i, j)] = best;
-      from[at(i, j)] = (uint8_t)direction;
-      if (best > bestScore) { bestScore = best; bestI = i; bestJ = j; }
+      up[at(i, j)] = std::max(score[at(i - 1, j)] - OPEN, up[at(i - 1, j)] - EXTEND);
+      left[at(i, j)] = std::max(score[at(i, j - 1)] - OPEN, left[at(i, j - 1)] - EXTEND);
+      score[at(i, j)] = std::max({0, diagonal(i, j), up[at(i, j)], left[at(i, j)]});
+      if (score[at(i, j)] > score[at(bestI, bestJ)]) { bestI = i; bestJ = j; }
     }
   std::vector<std::pair<int, int>> pairs;
   int i = bestI, j = bestJ;
-  while (i > 0 && j > 0) {
-    int d = from[at(i, j)];
-    if (d == 3) break;
-    if (d == 0) { pairs.push_back({i - 1, j - 1}); --i; --j; }
-    else if (d == 1) --i;
-    else --j;
+  while (score[at(i, j)] > 0) {
+    if (score[at(i, j)] == diagonal(i, j)) { pairs.push_back({i - 1, j - 1}); --i; --j; }
+    else if (score[at(i, j)] == up[at(i, j)]) { while (up[at(i, j)] != score[at(i - 1, j)] - OPEN) --i; --i; }
+    else { while (left[at(i, j)] != score[at(i, j - 1)] - OPEN) --j; --j; }
   }
   std::reverse(pairs.begin(), pairs.end());
   return pairs;
