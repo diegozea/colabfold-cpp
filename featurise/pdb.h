@@ -38,7 +38,7 @@ inline std::string toFixed(double v, int digits) {
 // shared/af3/structure/pdb.js linkLine: the LINK record joining two atom records (or their heads) - name 13-16,
 // residue name 18-20, chain 22, residue number 23-26, the second end from column 43
 inline std::string linkLine(const std::string& a, const std::string& b) {
-  auto end = [](const std::string& r) { return r.substr(12, 4) + " " + r.substr(17, 3) + " " + r.substr(21, 5) + " "; };
+  auto end = [](const std::string& r) { return r.substr(12, 4) + " " + r.substr(17, 3) + " " + r.substr(21, 6); };
   return "LINK        " + end(a) + std::string(15, ' ') + end(b);
 }
 
@@ -107,7 +107,7 @@ inline std::string pdbText(const Batch& b, const std::vector<float>& positions,
       std::string symbol = element >= 1 && element <= (int)symbols.size() ? symbols[element - 1] : "C";
       std::string head = std::string(ligand == componentOf.end() ? "ATOM  " : "HETATM") + padStart(std::to_string(serial % 100000), 5) + " "
         + (name.size() < 4 ? padEnd(" " + name, 4) : name.substr(0, 4)) + " " + padEnd(resName, 3).substr(0, 3) + " "   // three columns (shared/af3/structure/pdb.js)
-        + CHAINS[(b.asymId[token] - 1) % (int)CHAINS.size()] + padStart(std::to_string(b.residueIndex[token]), 4) + "    ";
+        + CHAINS[(b.asymId[token] - 1) % (int)CHAINS.size()] + padEnd(padStart(std::to_string(b.residueIndex[token]), 4), 8);   // (a fifth digit takes the insertion code's column)
       if (links) headOf.emplace(std::to_string(b.asymId[token] - 1) + ":" + std::to_string(b.residueIndex[token]) + ":" + name, head);
       lines.push_back(head + padStart(toFixed(positions[slot * 3], 3), 8) + padStart(toFixed(positions[slot * 3 + 1], 3), 8)
                       + padStart(toFixed(positions[slot * 3 + 2], 3), 8)
