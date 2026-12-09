@@ -30,7 +30,7 @@ struct LigandSpan { int from, count; std::string code; std::vector<CompBond> bon
 struct ModifiedSpan {
   int from, count; std::string code; int residue;
   std::vector<CompAtom> atoms; std::vector<CompBond> bonds; bool oneToken = false;
-  bool standard = false;    // a standard residue rf3 atomised for its ligand bond
+  bool standard = false;    // a standard residue rf3 or openbind0 atomised for its ligand bond
 };
 
 struct FeaturiseOptions {
@@ -407,13 +407,22 @@ inline Batch featuriseProtein(const std::string& sequence, const FeaturiseOption
   standardMods.reserve(o.bonds.size() + o.atomize.size());
   struct Bonded { int chain, position, ligand; };
   std::vector<Bonded> ligandBonded;
-  if (o.atomizeLigandBonded)
+  // ...and so does openbind0, in the residue's own chain: OpenFold3's token bonds join atomised tokens alone. Not at a bond to
+  // a metal, which it drops before tokenising
+  auto nonMetal = [&](const BondEnd& l) {
+    static const std::set<int> elements = {5, 6, 7, 8, 9, 14, 15, 16, 17, 33, 34, 35, 53};
+    const size_t at = l.asym - chains.size();
+    if (at < ligands.size()) for (auto& a : ligands[at].atoms) if (a.name == l.atom) return elements.count(a.element) > 0;
+    return false;
+  };
+  if (o.atomizeLigandBonded || o.atomizedBackboneBonds == 2)
     for (auto& bond : o.bonds) {
       const bool fromPoly = bond.from.asym < (int)chains.size();
       const BondEnd& p = fromPoly ? bond.from : bond.to;
       const BondEnd& l = fromPoly ? bond.to : bond.from;
       if (!(p.asym < (int)chains.size()) || !(l.asym >= (int)chains.size())) continue;
-      ligandBonded.push_back({p.asym, p.residue, l.asym});
+      if (o.atomizeLigandBonded) ligandBonded.push_back({p.asym, p.residue, l.asym});
+      else if (!p.hasAtom || p.atom.empty() || !nonMetal(l)) continue;   // (a bond that names no atom of it needs the whole token)
       if (modificationOf.count({p.asym, p.residue})) continue;
       if (p.residue < 1 || p.residue > (int)chains[p.asym].size()) continue;
       std::string code = standardCode(kinds[p.asym], chains[p.asym][p.residue - 1]);
