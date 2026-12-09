@@ -54,6 +54,9 @@ inline Esmfold2Export exportEsmfold2(const Args& args) {
     if (job.hasAlignments && args.option("a3m").empty())
       throw std::runtime_error("the job's own alignments are AlphaFold 3's - fold it with cf-af3, or name an alignment with --a3m");
     request = expandEntities(job.entities);
+    checkConstraints(request.constraints, "esmfold2", "ESMFold2");
+    for (auto& t : request.templates)
+      if (t.second.kind == "upload") throw std::runtime_error("ESMFold2 takes no template; this job has one");
     haveJob = true;
     sequence = request.sequence;
     kinds.clear();
