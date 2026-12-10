@@ -501,6 +501,9 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
               throw std::runtime_error("template " + std::to_string(k) + " of chain " + std::to_string(polymerCopy) + ": give the mmCIF inline");
             const Json* q = t.get("queryIndices");
             const Json* ti = t.get("templateIndices");
+            // AlphaFold < 3.0.4's empty map, templateIndices: null, reads as [] (alphafold3 2546145)
+            static const Json emptyIndices = [] { Json j; j.kind = Json::Array; return j; }();
+            if (ti != nullptr && ti->kind == Json::Null && q != nullptr && q->isArray() && q->a.empty()) ti = &emptyIndices;
             if ((q == nullptr) != (ti == nullptr) || (q && (!q->isArray() || !ti->isArray() || q->a.size() != ti->a.size())))
               throw std::runtime_error("template " + std::to_string(k) + " of chain " + std::to_string(polymerCopy)
                                        + ": queryIndices and templateIndices are two lists of one length");

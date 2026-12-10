@@ -35,5 +35,9 @@ int main() {
   Job empty = jobFromJson(templ(R"("queryIndices": [], "templateIndices": null)"));
   assert(empty.entities[0].templ && empty.entities[0].templ->hasMapping && empty.entities[0].templ->mapping.empty());
   assert(refusal(templ(R"("queryIndices": [0], "templateIndices": null)")).find("one length") != std::string::npos);
+  // ...and through the exporters' lift (jobFromJson with `lifted`, web/job-json.js liftJobTemplates)
+  std::vector<std::vector<JobTemplate>> lifted;
+  jobFromJson(templ(R"("queryIndices": [], "templateIndices": null)"), &lifted);
+  assert(lifted.size() == 1 && lifted[0].size() == 1 && lifted[0][0].hasMapping && lifted[0][0].mapping.empty());
   std::cout << "job_chain_ids_test: ok\n";
 }
