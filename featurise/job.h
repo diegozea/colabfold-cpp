@@ -704,6 +704,10 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
           checkKeys(tm, {"mmcif", "mmcifPath", "queryIndices", "templateIndices"}, where + " template");
           EntityTemplate et{"upload"};
           const Json *q = tm.get("queryIndices"), *ti = tm.get("templateIndices");
+          // AlphaFold < 3.0.4 wrote an empty map as templateIndices: null, which AlphaFold 3 reads as []
+          // (google-deepmind/alphafold3 2546145) - paired with an empty queryIndices and nothing else
+          static const Json emptyList = [] { Json j; j.kind = Json::Array; return j; }();
+          if (ti != nullptr && ti->kind == Json::Null && q != nullptr && q->isArray() && q->a.empty()) ti = &emptyList;
           if (!Json::absent(q) || !Json::absent(ti)) {
             if (!q || !ti || !q->isArray() || !ti->isArray() || q->a.size() != ti->a.size())
               refuse(where + ": queryIndices and templateIndices are two lists of one length");
@@ -723,6 +727,21 @@ inline Job jobFromJson(const std::string& text, std::vector<std::vector<JobTempl
     e.type = type->second.first;
     e.value = upper(trimWs(sequence->s));
     out.entities.push_back(e);
+  }
+  // checkChainIds: a chain id is upper-case ASCII letters and names one chain - AlphaFold 3's rule
+  // (re.fullmatch(r'[A-Z]+', id), no duplicate; google-deepmind/alphafold3 f43dfb8). Read leniently, a
+  // duplicate resolved a bondedAtomPairs end to whichever chain carried it last. File order, so the first
+  // offender is the one named; web/job-json.js says the same sentences.
+  {
+    std::vector<std::string> seen;
+    for (auto& e : out.entities)
+      for (auto& id : e.ids) {
+        bool letters = !id.empty() && std::all_of(id.begin(), id.end(), [](char c) { return c >= 'A' && c <= 'Z'; });
+        if (!letters) refuse("chain id \"" + id + "\" is not upper-case letters A-Z, which AlphaFold 3 requires");
+        if (std::find(seen.begin(), seen.end(), id) != seen.end())
+          refuse("chain id \"" + id + "\" names two chains, and AlphaFold 3 refuses a duplicate id");
+        seen.push_back(id);
+      }
   }
   // ligands after polymers, the order the featuriser builds chains in (Array.prototype.sort is stable)
   std::stable_sort(out.entities.begin(), out.entities.end(), [](const Entity& a, const Entity& b) {
